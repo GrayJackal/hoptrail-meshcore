@@ -4,8 +4,8 @@ import { DashboardServer } from '../backend/DashboardServer.js';
 import { MeshSession } from '../backend/MeshSession.js';
 import { NotificationPopup } from './NotificationPopup.js';
 
-const APPLICATION_NAME = 'MeshCore Desktop';
-const APPLICATION_USER_MODEL_ID = 'app.meshcore.desktop';
+const APPLICATION_NAME = 'HopTrail MeshCore';
+const APPLICATION_USER_MODEL_ID = 'app.hoptrail.meshcore';
 const FRONTEND_DIRECTORY = fileURLToPath(new URL('../../dist/frontend', import.meta.url));
 const TRAY_ICON_FILE = fileURLToPath(new URL('../../assets/tray-icon.png', import.meta.url));
 const WINDOW_ICON_FILE = fileURLToPath(new URL('../../assets/app-icon.png', import.meta.url));

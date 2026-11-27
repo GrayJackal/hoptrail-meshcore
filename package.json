@@ -1,14 +1,14 @@
 {
-  "name": "meshcore-desktop",
-  "version": "0.1.0",
+  "name": "hoptrail-meshcore",
+  "version": "0.1.1",
   "private": true,
   "type": "module",
-  "description": "Desktop dashboard for a MeshCore companion radio: chat, mesh map and message routes.",
+  "description": "HopTrail: a desktop client for a MeshCore companion radio with chat, mesh map and message routes.",
   "license": "MIT",
   "author": "GrayJackal",
   "repository": {
     "type": "git",
-    "url": "https://github.com/GrayJackal/meshcore-desktop.git"
+    "url": "https://github.com/GrayJackal/hoptrail-meshcore.git"
   },
   "dependencies": {
     "@liamcottle/meshcore.js": "^1.15.1",
@@ -25,7 +25,7 @@
     "lit": "^3.2.1"
   },
   "main": "src/desktop/main.js",
-  "productName": "MeshCore Desktop",
+  "productName": "HopTrail MeshCore",
   "scripts": {
     "build:frontend": "node tools/build-frontend.mjs",
     "build:backend-vendor": "node tools/build-backend-vendor.mjs",
@@ -37,8 +37,8 @@
     "package:local": "npm run build && electron-builder --win --publish never --config.win.signAndEditExecutable=false"
   },
   "build": {
-    "appId": "app.meshcore.desktop",
-    "productName": "MeshCore Desktop",
+    "appId": "app.hoptrail.meshcore",
+    "productName": "HopTrail MeshCore",
     "npmRebuild": false,
     "files": [
       "src/backend/**",
@@ -60,7 +60,7 @@
     "nsis": {
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
-      "artifactName": "MeshCore-Desktop-Setup-${version}.${ext}"
+      "artifactName": "HopTrail-MeshCore-Setup-${version}.${ext}"
     },
     "copyright": "Copyright (c) 2026 GrayJackal"
   }

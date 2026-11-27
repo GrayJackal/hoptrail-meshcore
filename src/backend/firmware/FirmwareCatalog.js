@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 const RELEASE_LIST_URL = 'https://api.github.com/repos/meshcore-dev/MeshCore/releases?per_page=40';
 const COMPANION_RELEASE_TAG_PREFIX = 'companion-';
 const USB_COMPANION_FILE_PATTERN = /^(.+)_companion_radio_usb-(v[0-9][0-9.]*)-([0-9a-f]+)(-merged)?\.(bin|uf2)$/;
-const REQUEST_HEADERS = { 'User-Agent': 'meshcore-desktop', Accept: 'application/vnd.github+json' };
+const REQUEST_HEADERS = { 'User-Agent': 'hoptrail-meshcore', Accept: 'application/vnd.github+json' };
 const CATALOG_LIFETIME_MS = 10 * 60 * 1000;
 const REQUEST_TIMEOUT_MS = 30000;
 const DOWNLOAD_TIMEOUT_MS = 180000;

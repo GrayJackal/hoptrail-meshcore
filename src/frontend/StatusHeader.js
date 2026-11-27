@@ -113,7 +113,7 @@ export class StatusHeader extends LitElement {
           <button class="icon-button" title="Back to the radios" @click=${this.openRadioChooser}>${renderIcon(mdiArrowLeft, 20)}</button>
           <div class="brand__beacon"><span></span><span></span><span></span>${renderIcon(mdiAntenna, 26)}</div>
           <div>
-            <h1 class="brand__title">MeshCore</h1>
+            <h1 class="brand__title">HopTrail</h1>
             <div class="brand__subtitle">${radioPreset}</div>
           </div>
         </section>

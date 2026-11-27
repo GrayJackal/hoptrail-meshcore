@@ -3,7 +3,7 @@ import { DEFAULT_NODE_DIRECTORY_URL, sharedNodeDirectory } from './NodeDirectory
 const RECONNECT_DELAY_MS = 2000;
 const STALE_ADVERT_AGE_MS = 12 * 60 * 60 * 1000;
 const SESSION_SOCKET_PATH = '/session';
-const SELECT_CONVERSATION_EVENT = 'meshcore-desktop-select-conversation';
+const SELECT_CONVERSATION_EVENT = 'hoptrail-select-conversation';
 
 // The link from the page to the backend. It keeps a copy of the session state, reports each change with a
 // "changed" event, and sends the commands of the user.

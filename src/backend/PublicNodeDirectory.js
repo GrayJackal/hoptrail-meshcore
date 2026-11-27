@@ -3,7 +3,7 @@ import { dirname } from 'node:path';
 
 const GLOBAL_NODE_MAP_URL = 'https://map.meshcore.dev/api/v1/nodes';
 const PORTUGAL_NODE_NAMES_URL = 'https://www.meshcore.pt/api/nodes/directory';
-const REQUEST_HEADERS = { 'User-Agent': 'meshcore-desktop' };
+const REQUEST_HEADERS = { 'User-Agent': 'hoptrail-meshcore' };
 const RADIUS_AROUND_MESH_KM = 400;
 const MAXIMUM_CACHE_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 const DOWNLOAD_TIMEOUT_MS = 120000;

@@ -18,7 +18,7 @@ import { buildInitials, calculateNameHue } from './name-avatar.js';
 import { formatSnr } from './signal-strength-scale.js';
 import { formatClockTime, formatDayHeading, formatElapsedTimeSince } from './time-format.js';
 
-const STORAGE_KEY_ACTIVE_CONVERSATION = 'meshcore-desktop:active-conversation';
+const STORAGE_KEY_ACTIVE_CONVERSATION = 'hoptrail:active-conversation';
 const DEFAULT_CONVERSATION_KEY = 'channel:0';
 const MAXIMUM_MESSAGE_BYTES = 160;
 const MESSAGE_GROUPING_WINDOW_MS = 5 * 60 * 1000;

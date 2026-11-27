@@ -1,6 +1,6 @@
-# MeshCore Desktop
+# HopTrail MeshCore
 
-A desktop dashboard for a [MeshCore](https://meshcore.co.uk) companion radio. It shows the chat, a map of the mesh around you, and the route that each channel message took to reach your radio.
+HopTrail is a desktop client for a [MeshCore](https://meshcore.co.uk) companion radio. It is a community project and not a part of the MeshCore project. It shows the chat, a map of the mesh around you, and the route that each channel message took to reach your radio.
 
 It stays connected in the system tray, so it records messages and routes while the window is closed, and it shows a notification when a direct message arrives.
 
@@ -23,7 +23,7 @@ A companion radio on USB serves one program at a time. Close other programs that
 
 ## Install it
 
-On Windows, download the installer from the [releases](https://github.com/GrayJackal/meshcore-desktop/releases). The installer is not code-signed, so Windows shows a warning before the first start.
+On Windows, download the installer from the [releases](https://github.com/GrayJackal/hoptrail-meshcore/releases). The installer is not code-signed, so Windows shows a warning before the first start.
 
 To run it from the source:
 
@@ -64,8 +64,8 @@ npm run headless -- --serial-port COM3
 
 Messages, routes and settings stay on your computer:
 
-- Desktop app: the user data folder of the app (on Windows, `%APPDATA%\MeshCore Desktop`).
-- Without a window: `~/.meshcore-desktop`, or the folder that you give.
+- Desktop app: the user data folder of the app (on Windows, `%APPDATA%\HopTrail MeshCore`).
+- Without a window: `~/.hoptrail-meshcore`, or the folder that you give.
 
 The position that you set for your radio in the settings is used on the map only. The app does not send it to the radio or to the mesh.
 

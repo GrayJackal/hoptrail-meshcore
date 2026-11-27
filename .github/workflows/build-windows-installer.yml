@@ -38,7 +38,7 @@ jobs:
         with:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
           organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
-          project-slug: meshcore-desktop
+          project-slug: hoptrail-meshcore
           signing-policy-slug: release-signing
           github-artifact-id: ${{ steps.upload-unsigned-installer.outputs.artifact-id }}
           wait-for-completion: true
@@ -52,5 +52,5 @@ jobs:
         run: |
           installer_directory=release
           if [ -d signed ]; then installer_directory=signed; fi
-          gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --title "MeshCore Desktop ${GITHUB_REF_NAME#v}" --generate-notes
+          gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --title "HopTrail MeshCore ${GITHUB_REF_NAME#v}" --generate-notes
           gh release upload "$GITHUB_REF_NAME" "$installer_directory"/*.exe --clobber

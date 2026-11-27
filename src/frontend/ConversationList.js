@@ -8,9 +8,9 @@ export const DELIVERY_STATE_DELIVERED = 'delivered';
 export const DELIVERY_STATE_UNCONFIRMED = 'unconfirmed';
 export const DELIVERY_STATE_FAILED = 'failed';
 
-const STORAGE_KEY_OPEN_DIRECT_CONVERSATIONS = 'meshcore-desktop:open-direct-conversations';
-const STORAGE_KEY_LAST_READ = 'meshcore-desktop:last-read';
-const STORAGE_KEY_CLOSED_DIRECT_CONVERSATIONS = 'meshcore-desktop:closed-direct-conversations';
+const STORAGE_KEY_OPEN_DIRECT_CONVERSATIONS = 'hoptrail:open-direct-conversations';
+const STORAGE_KEY_LAST_READ = 'hoptrail:last-read';
+const STORAGE_KEY_CLOSED_DIRECT_CONVERSATIONS = 'hoptrail:closed-direct-conversations';
 
 function readJsonFromLocalStorage(storageKey, fallbackValue) {
   try {
