@@ -1,0 +1,15 @@
+import { ChatPanel } from './ChatPanel.js';
+import { DashboardApp } from './DashboardApp.js';
+import { MeshMapPanel } from './MeshMapPanel.js';
+import { RadioChooserPage } from './RadioChooserPage.js';
+import { RadioSetupDialog } from './RadioSetupDialog.js';
+import { SettingsDialog } from './SettingsDialog.js';
+import { StatusHeader } from './StatusHeader.js';
+
+customElements.define('meshcore-status-header', StatusHeader);
+customElements.define('meshcore-map-panel', MeshMapPanel);
+customElements.define('meshcore-chat-panel', ChatPanel);
+customElements.define('meshcore-settings-dialog', SettingsDialog);
+customElements.define('meshcore-radio-setup-dialog', RadioSetupDialog);
+customElements.define('meshcore-radio-chooser-page', RadioChooserPage);
+customElements.define('meshcore-dashboard-app', DashboardApp);

@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark light">
+<title>MeshCore Desktop</title>
+<style>
+  html, body { margin: 0; height: 100%; }
+  body {
+    font-family: 'Segoe UI', Roboto, system-ui, -apple-system, sans-serif;
+    background: #f2f3f5;
+    --primary-text-color: #1c1c1e;
+    --secondary-text-color: #6b7280;
+    --card-background-color: #ffffff;
+  }
+  @media (prefers-color-scheme: dark) {
+    body {
+      background: #0f1116;
+      --primary-text-color: #e3e3e8;
+      --secondary-text-color: #9aa0ab;
+      --card-background-color: #1a1c22;
+    }
+  }
+</style>
+</head>
+<body>
+<meshcore-dashboard-app></meshcore-dashboard-app>
+<script type="module" src="./app.js"></script>
+</body>
+</html>

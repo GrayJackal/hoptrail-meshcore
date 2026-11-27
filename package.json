@@ -1,0 +1,65 @@
+{
+  "name": "meshcore-desktop",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Desktop dashboard for a MeshCore companion radio: chat, mesh map and message routes.",
+  "license": "MIT",
+  "author": "GrayJackal",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/GrayJackal/meshcore-desktop.git"
+  },
+  "dependencies": {
+    "@liamcottle/meshcore.js": "^1.15.1",
+    "esptool-js": "^0.5.4",
+    "serialport": "^13.0.0",
+    "ws": "^8.23.0"
+  },
+  "devDependencies": {
+    "@mdi/js": "^7.4.47",
+    "electron": "^33.4.11",
+    "electron-builder": "^25.1.8",
+    "esbuild": "^0.24.0",
+    "leaflet": "^1.9.4",
+    "lit": "^3.2.1"
+  },
+  "main": "src/desktop/main.js",
+  "productName": "MeshCore Desktop",
+  "scripts": {
+    "build:frontend": "node tools/build-frontend.mjs",
+    "build:backend-vendor": "node tools/build-backend-vendor.mjs",
+    "build": "npm run build:frontend && npm run build:backend-vendor",
+    "start": "npm run build && electron .",
+    "headless": "npm run build && node src/backend/run-headless.js",
+    "icons": "node tools/generate-app-icons.mjs",
+    "package": "npm run build && electron-builder --win"
+  },
+  "build": {
+    "appId": "app.meshcore.desktop",
+    "productName": "MeshCore Desktop",
+    "npmRebuild": false,
+    "files": [
+      "src/backend/**",
+      "src/desktop/**",
+      "dist/frontend/**",
+      "dist/backend/**",
+      "assets/**",
+      "package.json"
+    ],
+    "directories": {
+      "output": "release"
+    },
+    "win": {
+      "target": [
+        "nsis"
+      ],
+      "icon": "assets/app-icon.png",
+      "signAndEditExecutable": false
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true
+    }
+  }
+}

@@ -1,0 +1,123 @@
+# MeshCore Desktop
+
+A desktop dashboard for a [MeshCore](https://meshcore.co.uk) companion radio. It shows the chat, a map of the mesh around you, and the route that each channel message took to reach your radio.
+
+It stays connected in the system tray, so it records messages and routes while the window is closed, and it shows a notification when a direct message arrives.
+
+## What it does
+
+- **Chat:** channels and direct messages, replies as `@[Name]`, delivery state, unread counts.
+- **Map:** your radio, your contacts, and the links that the message routes prove.
+- **Message routes:** click a message to see the repeaters that relayed it, drawn on the map. The radio reports the route only while a program listens, which is why the app stays connected.
+- **Your repeater:** choose a repeater in the settings. The map then shows which repeaters relay to it and which people are in its direct range.
+- **Notifications:** for a direct message and for a mention of your name in a channel.
+- **Advertise:** a button in the header sends an advert of your radio, to the nodes in range or to the whole mesh.
+- **Radio setup:** install or update the MeshCore firmware on a board and give it its name.
+
+## Requirements
+
+- A radio with the MeshCore **companion** firmware, connected by USB, or by Wi-Fi with the Wi-Fi companion firmware. The Bluetooth firmware is not supported.
+- Windows, macOS or Linux with [Node.js](https://nodejs.org) 20 or later. The packaged build has been made for Windows only.
+
+A companion radio on USB serves one program at a time. Close other programs that use the radio before you start the app.
+
+## Install it
+
+On Windows, download the installer from the [releases](https://github.com/GrayJackal/meshcore-desktop/releases). The installer is not code-signed, so Windows shows a warning before the first start.
+
+To run it from the source:
+
+```powershell
+npm install
+npm start
+```
+
+The first start shows the "Choose your radio" page. Select the USB port of the radio. Then select "Connect" for a radio that runs MeshCore already, or "Set up a new radio" to install the firmware and give the radio its name.
+
+After you choose a radio, the app opens that radio at each start, starts with the computer, and keeps running in the background when you close the window. The settings turn each of these off. The arrow at the top left of the dashboard goes back to the radio page.
+
+To make an installer for Windows:
+
+```powershell
+npm run package
+```
+
+## Run it without a window
+
+The same backend runs on a small computer, for example a Raspberry Pi, and you open the page in a browser:
+
+```powershell
+npm run headless -- --serial-port COM3
+```
+
+| Option | Meaning |
+|---|---|
+| `--serial-port <port>` | USB port of the radio, for example `COM3` or `/dev/ttyACM0` |
+| `--tcp-host <address>` and `--tcp-port <port>` | A radio with the Wi-Fi companion firmware |
+| `--http-port <port>` | Port of the page. The default is 8770. |
+| `--listen-on-network` | Let other devices on your network open the page. The page has no password, so use this only on a network that you trust. |
+| `--data-directory <path>` | Where the messages and settings are kept |
+
+## Where the data is
+
+Messages, routes and settings stay on your computer:
+
+- Desktop app: the user data folder of the app (on Windows, `%APPDATA%\MeshCore Desktop`).
+- Without a window: `~/.meshcore-desktop`, or the folder that you give.
+
+The position that you set for your radio in the settings is used on the map only. The app does not send it to the radio or to the mesh.
+
+## Privacy
+
+The app has no built-in position, region, name or account. It has no telemetry.
+
+- The app never writes a position to the radio. The radio setup sets the name, the radio settings, the hop ID size and the clock only.
+- A position that you set in the settings is used on the map of this computer only.
+- The map shows the world until the radio gives a node with a position.
+- The server of the app listens on this computer only, unless you start it with `--listen-on-network`.
+
+The app makes these requests to the internet. None of them contains data of your radio, your contacts, your messages or a position.
+
+| Request | When | To |
+|---|---|---|
+| Map tiles | When the map shows an area | Esri (ArcGIS Online). The tile server sees which area the map shows. |
+| Public node list | One time each week, if the setting is on | map.meshcore.dev. The app downloads the full list and selects the nodes near your mesh on this computer. |
+| Node names of the Portuguese network | With the public node list, only with the conventions set to Portugal | meshcore.pt |
+| Firmware list and firmware files | When you open the radio setup | GitHub releases of meshcore-dev/MeshCore |
+| Radio presets | When you open the radio setup | api.meshcore.nz |
+
+The public node list is kept in the data folder as `public-node-directory.json`. To stop the download, clear "Download the positions of public repeaters" in the settings. The app then deletes the file.
+
+Before you publish a copy of this project, make sure that the data folder is not part of it. The data folder contains your messages, your settings and the node list of your area.
+
+## Radio setup and firmware
+
+> The firmware install is new. It has not been tested on a real board yet. If an install fails, an ESP32 or nRF52 board stays in its bootloader, and the [MeshCore web flasher](https://flasher.meshcore.co.uk) can install the firmware again.
+
+"Set up a new radio" on the first page, or "Set up or update this radio" in the settings, opens a guided setup:
+
+1. **Radio.** The app reads the model that the radio reports and selects the matching board. For a new board, select the model.
+2. **Firmware.** The app downloads the latest official MeshCore companion firmware for USB and checks its SHA-256 checksum. "Update" keeps the identity and the settings of the radio. "Clean install" erases the radio fully. ESP32 boards are written through the USB serial port. nRF52 boards take a UF2 file on their bootloader drive.
+3. **Set up.** The name, the radio settings, the size of a hop ID in routes and the clock.
+
+The setup has two sets of conventions. Select them in the setup or in the settings.
+
+- **MeshCore defaults** (the default): a free name, and the radio keeps its radio settings and its hop ID size unless you select a different value.
+- **Portugal (meshcore.pt)**: the name follows the rule of the Portuguese network for a client, for example `Alex C8` (C8 for 868 MHz, C4 for 433 MHz, `/M` for a mobile node). The setup suggests the "Portugal 868" radio settings and hop IDs of 2 bytes.
+
+## How it is built
+
+| Folder | Content |
+|---|---|
+| `src/backend` | The link to the radio ([meshcore.js](https://github.com/meshcore-dev/meshcore.js)), the decoder for received packets, the message archive, and a local web server. It has no dependency on Electron. |
+| `src/desktop` | The Electron shell: window, tray icon, notifications. |
+| `src/frontend` | The page: Lit components and a Leaflet map. |
+| `tools` | Build scripts and a probe that checks a USB port for a companion radio. |
+
+A hop in a route is the first 1 to 3 bytes of the key of a repeater. Where more than one known repeater matches, the map shows the nearest one.
+
+## Not done yet
+
+- Status of a repeater that you administer (battery, uptime, neighbour list). This needs a login with the admin password of the repeater.
+- Routes of direct messages. The radio reports the number of hops but not the path.
+- Bluetooth radios.
