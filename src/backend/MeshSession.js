@@ -11,6 +11,8 @@ import { installFirmwareOnUf2Drive, listUf2BootloaderDrives } from './firmware/U
 import { MessageArchive } from './MessageArchive.js';
 import { PublicNodeDirectory } from './PublicNodeDirectory.js';
 import { ReceivedPacketDecoder } from './ReceivedPacketDecoder.js';
+import { RepeaterMonitor } from './RepeaterMonitor.js';
+import { RepeaterPasswordStore } from './RepeaterPasswordStore.js';
 
 export const DELIVERY_STATE_SENDING = 'sending';
 export const DELIVERY_STATE_SENT = 'sent';
@@ -48,7 +50,7 @@ const buildPacketCopyKey = (channelIndex, senderTimestamp, packetText) => `${cha
 // The session joins the radio link, the settings and the message archive. It holds the state that the user
 // interface shows, and it reports each change as an update that the server sends to the open pages.
 export class MeshSession extends EventEmitter {
-  constructor({ dataDirectoryPath, hasDesktopShell = false }) {
+  constructor({ dataDirectoryPath, hasDesktopShell = false, passwordTextProtector = null }) {
     super();
     this.hasDesktopShell = hasDesktopShell;
     this.settings = new DashboardSettings(join(dataDirectoryPath, 'settings.json'));
@@ -57,6 +59,12 @@ export class MeshSession extends EventEmitter {
     this.radioLink = new CompanionRadioLink();
     this.firmwareCatalog = new FirmwareCatalog();
     this.publicNodeDirectory = new PublicNodeDirectory(join(dataDirectoryPath, 'public-node-directory.json'));
+    this.repeaterPasswordStore = new RepeaterPasswordStore({ passwordFilePath: join(dataDirectoryPath, 'repeater-passwords.json'), textProtector: passwordTextProtector });
+    this.repeaterMonitor = new RepeaterMonitor({
+      radioLink: this.radioLink,
+      passwordStore: this.repeaterPasswordStore,
+      reportChangedState: (repeaterMonitor) => this.sendUpdate({ type: 'repeater-monitor-changed', repeaterMonitor }),
+    });
     this.isDownloadingPublicNodeDirectory = false;
     this.publicNodeDirectoryDownloadNotBeforeMs = 0;
     this.isInstallingFirmware = false;
@@ -76,12 +84,14 @@ export class MeshSession extends EventEmitter {
     this.settings.loadFromFile();
     this.messageArchive.loadMessagesFromFile();
     this.publicNodeDirectory.loadFromCacheFile();
+    this.repeaterPasswordStore.loadKeptPasswordsFromFile();
     this.packetCopyCleanupTimer = setInterval(() => this.forgetOldPacketCopies(), PACKET_COPY_CLEANUP_INTERVAL_MS);
     if (this.settings.values.connection) this.radioLink.connectAndStayConnected(this.settings.values.connection);
   }
 
   stop() {
     clearInterval(this.packetCopyCleanupTimer);
+    this.repeaterMonitor.stopReadingStatus();
     this.radioLink.disconnect();
   }
 
@@ -123,7 +133,19 @@ export class MeshSession extends EventEmitter {
       messages: this.messageArchive.listMessagesOldestFirst().filter((message) => this.isMessageOfConnectedRadio(message)).slice(-MAXIMUM_MESSAGES_IN_SNAPSHOT),
       settings: this.settings.values,
       hasDesktopShell: this.hasDesktopShell,
+      repeaterMonitor: this.repeaterMonitor.buildStateForUserInterface(),
     };
+  }
+
+  findOwnRepeaterPublicKey() {
+    const repeaterKeyPrefix = (this.settings.values.ownRepeaterPublicKeyPrefix ?? '').toLowerCase();
+    if (!repeaterKeyPrefix) return null;
+    return this.contacts.find((contact) => contact.publicKey.startsWith(repeaterKeyPrefix))?.publicKey ?? null;
+  }
+
+  // The radio sends a request only to a contact, so the monitor gets the repeater only while the radio has it as a contact.
+  giveOwnRepeaterAndConnectionStateToMonitor() {
+    this.repeaterMonitor.applyRepeaterAndRadioState({ repeaterPublicKey: this.findOwnRepeaterPublicKey(), isRadioConnected: this.isConnected });
   }
 
   // ---- Radio events ----
@@ -136,12 +158,14 @@ export class MeshSession extends EventEmitter {
       this.connectionProblem = null;
       if (!isDifferentRadio) {
         this.sendUpdate({ type: 'connection-changed', connection: this.buildConnectionState(), companion });
+        this.giveOwnRepeaterAndConnectionStateToMonitor();
         return;
       }
       // The contacts, the channels and the messages of the radio before must not show for this radio.
       this.contacts = [];
       this.channels = [];
       this.packetDecoder.setChannels([]);
+      this.giveOwnRepeaterAndConnectionStateToMonitor();
       this.sendUpdate({ type: 'snapshot', snapshot: this.buildSnapshot() });
     });
     this.radioLink.on('companion-changed', ({ companion }) => {
@@ -152,10 +176,12 @@ export class MeshSession extends EventEmitter {
       this.isConnected = false;
       this.connectionProblem = reason;
       this.sendUpdate({ type: 'connection-changed', connection: this.buildConnectionState(), companion: this.companion });
+      this.giveOwnRepeaterAndConnectionStateToMonitor();
     });
     this.radioLink.on('contacts', ({ contacts }) => {
       this.contacts = contacts;
       this.sendUpdate({ type: 'contacts-changed', contacts });
+      this.giveOwnRepeaterAndConnectionStateToMonitor();
       this.downloadPublicNodeDirectoryWhenOutdated();
     });
     this.radioLink.on('channels', ({ channels }) => {
@@ -457,6 +483,24 @@ export class MeshSession extends EventEmitter {
     return { sentAtMs: Date.now() };
   }
 
+  // ---- Repeater of the user ----
+
+  async logInToOwnRepeater({ password, shouldKeepPasswordAfterRestart }) {
+    return this.repeaterMonitor.logInWithPassword({ password: password ?? '', shouldKeepPasswordAfterRestart });
+  }
+
+  async logOutOfOwnRepeater() {
+    this.repeaterMonitor.forgetLoginAndValuesOfRepeater();
+    return {};
+  }
+
+  // The read takes up to a minute. The result goes to the pages as updates, so the command does not wait for it.
+  async readOwnRepeaterStatusNow() {
+    if (!this.repeaterMonitor.canReadStatusNow()) throw new Error('Connect the radio and log in to the repeater first');
+    this.repeaterMonitor.readStatusAndScheduleNextRead();
+    return {};
+  }
+
   // ---- Public node map ----
 
   readPublicNodeDirectoryJsonText() {
@@ -496,6 +540,7 @@ export class MeshSession extends EventEmitter {
     this.settings.applyChangesAndSave(changes ?? {});
     if (changes?.downloadPublicNodeMap !== undefined || changes?.regionalProfile !== undefined) this.publicNodeDirectoryDownloadNotBeforeMs = 0;
     this.sendUpdate({ type: 'settings-changed', settings: this.settings.values });
+    this.giveOwnRepeaterAndConnectionStateToMonitor();
     if (!this.settings.values.downloadPublicNodeMap && this.publicNodeDirectory.directory.nodes.length > 0) {
       this.publicNodeDirectory.removeAllNodesAndCacheFile();
       this.sendUpdate({ type: 'node-directory-changed' });

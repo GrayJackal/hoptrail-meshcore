@@ -1,4 +1,4 @@
-import { BrowserWindow, Menu, Tray, app, nativeImage, shell } from 'electron';
+import { BrowserWindow, Menu, Tray, app, nativeImage, safeStorage, shell } from 'electron';
 import { fileURLToPath } from 'node:url';
 import { DashboardServer } from '../backend/DashboardServer.js';
 import { MeshSession } from '../backend/MeshSession.js';
@@ -13,6 +13,13 @@ const NOTIFICATION_COLLECT_MS = 1500;
 const MAXIMUM_SEPARATE_NOTIFICATIONS = 3;
 const NOTIFICATION_TEXT_MAXIMUM_LENGTH = 180;
 const CHANNEL_CONVERSATION_KEY_PREFIX = 'channel:';
+
+// On Linux without a keyring, Electron protects text with a fixed password. That is not a protection, so it counts as not available.
+const operatingSystemTextProtector = {
+  isProtectionAvailable: () => safeStorage.isEncryptionAvailable() && (process.platform !== 'linux' || safeStorage.getSelectedStorageBackend() !== 'basic_text'),
+  protectText: (text) => safeStorage.encryptString(text).toString('base64'),
+  revealProtectedText: (protectedText) => safeStorage.decryptString(Buffer.from(protectedText, 'base64')),
+};
 
 const readCommandLineOption = (optionName) => process.argv.find((argument) => argument.startsWith(`--${optionName}=`))?.slice(optionName.length + 3);
 
@@ -157,7 +164,7 @@ if (!app.requestSingleInstanceLock()) {
   // The app stays in the tray when the window is closed.
   app.on('window-all-closed', () => {});
   app.whenReady().then(async () => {
-    meshSession = new MeshSession({ dataDirectoryPath: readCommandLineOption('data-directory') ?? app.getPath('userData'), hasDesktopShell: true });
+    meshSession = new MeshSession({ dataDirectoryPath: readCommandLineOption('data-directory') ?? app.getPath('userData'), hasDesktopShell: true, passwordTextProtector: operatingSystemTextProtector });
     meshSession.start();
     // A first start can name the USB port on the command line. The settings dialog does the same later.
     const serialPortPath = readCommandLineOption('serial-port');

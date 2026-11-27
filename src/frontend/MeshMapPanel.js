@@ -65,6 +65,7 @@ const MARKER_SCALE_AT_SMALL_ZOOM = 0.7;
 const LABEL_SCALE_AT_SMALL_ZOOM = 0.8;
 const SMALL_ZOOM_LEVEL = 8.5;
 const FULL_MARKER_SIZE_ZOOM_LEVEL = 12;
+const NEIGHBOUR_CURRENTLY_HEARD_AGE_MS = 24 * 60 * 60 * 1000;
 
 const ROLE_LABELS = {
   [NODE_ROLE_COMPANION]: 'Your companion',
@@ -189,13 +190,27 @@ export class MeshMapPanel extends LitElement {
     return sharedMeshClient.contactNodes.find((contact) => contact.publicKey.startsWith(repeaterPrefix))?.publicKey ?? this.nodeDirectory.findNodeByPublicKeyPrefix(repeaterPrefix)?.publicKey ?? repeaterPrefix;
   }
 
+  // Gives the values that the repeater reported after a login, in the form that the network model reads.
+  buildTrackedRepeaterFromMonitor(ownRepeaterPublicKey) {
+    const monitor = sharedMeshClient.repeaterMonitor;
+    if (!monitor?.status || monitor.repeaterPublicKey !== ownRepeaterPublicKey) return null;
+    const nowMs = Date.now();
+    return {
+      isOnline: null,
+      isTrackedInHomeAssistant: false,
+      statusValues: { last_snr: monitor.status.lastSnrDb },
+      latestStatusUpdateMs: monitor.statusReadAtMs,
+      neighbours: monitor.neighbours.map((neighbour) => ({ ...neighbour, isCurrentlyHeard: nowMs - neighbour.lastHeardMs < NEIGHBOUR_CURRENTLY_HEARD_AGE_MS })),
+    };
+  }
+
   rebuildNetworkModelFromSession() {
     const ownRepeaterPublicKey = this.findOwnRepeaterPublicKey();
     this.messageRouteIndex.rebuildFromMessages(sharedMeshClient.listMessages());
     this.networkModel = buildMeshNetworkModel({
       companion: sharedMeshClient.companionNode,
       contacts: sharedMeshClient.contactNodes,
-      trackedRepeater: null,
+      trackedRepeater: this.buildTrackedRepeaterFromMonitor(ownRepeaterPublicKey),
       nodeDirectory: this.nodeDirectory,
       ownRepeaterPublicKeyPrefix: ownRepeaterPublicKey,
       ownRepeaterFallbackName: 'Your repeater',

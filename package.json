@@ -1,6 +1,6 @@
 {
   "name": "hoptrail-meshcore",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "description": "HopTrail: a desktop client for a MeshCore companion radio with chat, mesh map and message routes.",

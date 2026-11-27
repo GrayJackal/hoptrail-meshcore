@@ -1,13 +1,14 @@
 import { LitElement, css, html, nothing } from 'lit';
-import { OPEN_RADIO_CHOOSER_EVENT, OPEN_RADIO_SETUP_EVENT, OPEN_SETTINGS_EVENT } from './dashboard-events.js';
+import { OPEN_RADIO_CHOOSER_EVENT, OPEN_RADIO_SETUP_EVENT, OPEN_REPEATER_MONITOR_EVENT, OPEN_SETTINGS_EVENT } from './dashboard-events.js';
 import { sharedMeshClient } from './MeshClient.js';
 
 // The page: the radio chooser first, then the status header on top with the map and the chat below it. The
-// settings dialog and the radio setup show over them.
+// settings dialog, the radio setup and the repeater dialog show over them.
 export class DashboardApp extends LitElement {
   static properties = {
     showsSettings: { state: true },
     showsRadioSetup: { state: true },
+    showsRepeaterMonitor: { state: true },
     showsRadioChooser: { state: true },
     hasSessionSnapshot: { state: true },
     isBackendReachable: { state: true },
@@ -25,6 +26,8 @@ export class DashboardApp extends LitElement {
       this.showsRadioChooser = true;
     };
     this.showsRadioSetup = false;
+    this.showsRepeaterMonitor = false;
+    this.openRepeaterMonitor = () => { this.showsRepeaterMonitor = true; };
     this.openSettings = () => { this.showsSettings = true; };
     this.openRadioSetup = () => {
       this.showsSettings = false;
@@ -47,6 +50,7 @@ export class DashboardApp extends LitElement {
     window.addEventListener(OPEN_SETTINGS_EVENT, this.openSettings);
     window.addEventListener(OPEN_RADIO_SETUP_EVENT, this.openRadioSetup);
     window.addEventListener(OPEN_RADIO_CHOOSER_EVENT, this.openRadioChooser);
+    window.addEventListener(OPEN_REPEATER_MONITOR_EVENT, this.openRepeaterMonitor);
     sharedMeshClient.connectToBackend();
   }
 
@@ -56,6 +60,7 @@ export class DashboardApp extends LitElement {
     window.removeEventListener(OPEN_SETTINGS_EVENT, this.openSettings);
     window.removeEventListener(OPEN_RADIO_SETUP_EVENT, this.openRadioSetup);
     window.removeEventListener(OPEN_RADIO_CHOOSER_EVENT, this.openRadioChooser);
+    window.removeEventListener(OPEN_REPEATER_MONITOR_EVENT, this.openRepeaterMonitor);
   }
 
   closeRadioSetup() {
@@ -82,6 +87,7 @@ export class DashboardApp extends LitElement {
       ${this.isBackendReachable ? nothing : html`<div class="offline-banner">The app is not reachable. Trying again…</div>`}
       ${this.showsSettings ? html`<meshcore-settings-dialog @close-settings=${() => { this.showsSettings = false; }}></meshcore-settings-dialog>` : nothing}
       ${this.showsRadioSetup ? html`<meshcore-radio-setup-dialog @close-radio-setup=${this.closeRadioSetup}></meshcore-radio-setup-dialog>` : nothing}
+      ${this.showsRepeaterMonitor ? html`<meshcore-repeater-monitor-dialog @close-repeater-monitor=${() => { this.showsRepeaterMonitor = false; }}></meshcore-repeater-monitor-dialog>` : nothing}
     `;
   }
 

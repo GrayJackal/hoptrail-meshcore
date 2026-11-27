@@ -10,6 +10,7 @@ It stays connected in the system tray, so it records messages and routes while t
 - **Map:** your radio, your contacts, and the links that the message routes prove.
 - **Message routes:** click a message to see the repeaters that relayed it, drawn on the map. The radio reports the route only while a program listens, which is why the app stays connected.
 - **Your repeater:** choose a repeater in the settings. The map then shows which repeaters relay to it and which people are in its direct range.
+- **Repeater status:** log in to your repeater with its guest or its admin password. The header then shows the battery, the uptime, the noise floor, the airtime and the temperature of the repeater. "Details" lists all counters, the sensors and the neighbours that the repeater hears, and the map draws the links to these neighbours.
 - **Notifications:** a popup at the bottom right of the screen, with a sound, for a direct message and for a mention of your name in a channel. The popup is a window of the app, so it shows also while the system is set to Do Not Disturb.
 - **Advertise:** a button in the header sends an advert of your radio, to the nodes in range or to the whole mesh.
 - **Radio setup:** install or update the MeshCore firmware on a board and give it its name.
@@ -69,6 +70,20 @@ Messages, routes and settings stay on your computer:
 
 The position that you set for your radio in the settings is used on the map only. The app does not send it to the radio or to the mesh.
 
+## Repeater status
+
+> The repeater login is new. It was tested with a simulated radio (`tools/simulate-companion-radio.mjs`), not with a real repeater yet.
+
+Choose your repeater in the settings, then select "Log in to see the battery" in the header. The repeater must be a contact on your radio.
+
+- The guest password is enough to read the status. With the admin password, the repeater also gives the readings of all its sensors.
+- The app reads the status after the login and then each 30 minutes. "Read again" in the details reads it immediately.
+- Each read sends up to three small requests from your radio to the repeater: status, sensors and neighbours. A request contains no name and no position.
+- A repeater that restarts forgets a guest. The app then logs in again with the password that it has.
+- The battery percentage is an estimate for one lithium-ion cell. For a different battery, read the voltage.
+
+With "Keep the password on this computer", the desktop app writes the password to `repeater-passwords.json` in the data folder, in the protected form that the operating system gives (on Windows, the data protection of your user account). Without this option, and when the app runs without a window, the password stays in memory until the app stops. "Log out" deletes it.
+
 ## Privacy
 
 The app has no built-in position, region, name or account. It has no telemetry.
@@ -77,6 +92,7 @@ The app has no built-in position, region, name or account. It has no telemetry.
 - A position that you set in the settings is used on the map of this computer only.
 - The map shows the world until the radio gives a node with a position.
 - The server of the app listens on this computer only, unless you start it with `--listen-on-network`.
+- The password of your repeater goes to the radio only, which sends it to the repeater in an encrypted packet. The page of the app never gets it back.
 
 The app makes these requests to the internet. None of them contains data of your radio, your contacts, your messages or a position.
 
@@ -114,7 +130,7 @@ The setup has two sets of conventions. Select them in the setup or in the settin
 | `src/backend` | The link to the radio ([meshcore.js](https://github.com/meshcore-dev/meshcore.js)), the decoder for received packets, the message archive, and a local web server. It has no dependency on Electron. |
 | `src/desktop` | The Electron shell: window, tray icon, notifications. |
 | `src/frontend` | The page: Lit components and a Leaflet map. |
-| `tools` | Build scripts and a probe that checks a USB port for a companion radio. |
+| `tools` | Build scripts, a probe that checks a USB port for a companion radio, and a simulated companion radio for tests without hardware. |
 
 A hop in a route is the first 1 to 3 bytes of the key of a repeater. Where more than one known repeater matches, the map shows the nearest one.
 

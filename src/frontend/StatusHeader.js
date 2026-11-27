@@ -1,16 +1,28 @@
 import { LitElement, css, html, nothing } from 'lit';
-import { mdiAccessPoint, mdiAccountGroupOutline, mdiAntenna, mdiArrowLeft, mdiBullhornOutline, mdiCogOutline, mdiPound, mdiRadioHandheld, mdiRadioTower, mdiSineWave, renderIcon } from './dashboard-icons.js';
-import { OPEN_RADIO_CHOOSER_EVENT, OPEN_SETTINGS_EVENT } from './dashboard-events.js';
+import {
+  mdiAccessPoint, mdiAccountGroupOutline, mdiAntenna, mdiArrowLeft, mdiBattery, mdiBatteryLow, mdiBatteryMedium, mdiBroadcast, mdiBullhornOutline, mdiChevronRight, mdiCogOutline,
+  mdiKeyVariant, mdiPound, mdiRadioHandheld, mdiRadioTower, mdiSineWave, mdiThermometer, mdiTimerOutline, mdiWaveform, renderIcon,
+} from './dashboard-icons.js';
+import { OPEN_RADIO_CHOOSER_EVENT, OPEN_REPEATER_MONITOR_EVENT, OPEN_SETTINGS_EVENT } from './dashboard-events.js';
 import { dashboardSharedStyles, followSystemDarkMode } from './dashboard-shared-styles.js';
 import { sharedMeshClient } from './MeshClient.js';
 import { MessageRouteIndex } from './MessageRouteIndex.js';
 import { NODE_TYPE_REPEATER } from './node-types.js';
 import { DEFAULT_NODE_DIRECTORY_URL, sharedNodeDirectory } from './NodeDirectory.js';
+import {
+  BATTERY_LEVEL_GOOD, BATTERY_LEVEL_LOW, BATTERY_LEVEL_MEDIUM, estimateLithiumCellChargePercent, findBatteryLevel, findFirstTemperatureReading, formatAirTimeShare,
+  formatBatteryVoltage, formatSensorReading, formatUptime, hasBatteryReading,
+} from './repeater-status-format.js';
 import { findSignalQualityForSnr, formatSnr } from './signal-strength-scale.js';
 import { formatElapsedTimeSince } from './time-format.js';
 
 const ELAPSED_TIME_REFRESH_INTERVAL_MS = 30000;
 const ADVERT_RESULT_SHOW_TIME_MS = 4000;
+const BATTERY_ICON_AND_COLOR_BY_LEVEL = {
+  [BATTERY_LEVEL_GOOD]: { iconPath: mdiBattery, color: 'var(--mesh-success)' },
+  [BATTERY_LEVEL_MEDIUM]: { iconPath: mdiBatteryMedium, color: 'var(--mesh-warning)' },
+  [BATTERY_LEVEL_LOW]: { iconPath: mdiBatteryLow, color: 'var(--mesh-danger)' },
+};
 
 export class StatusHeader extends LitElement {
   static properties = {
@@ -60,6 +72,10 @@ export class StatusHeader extends LitElement {
 
   openRadioChooser() {
     window.dispatchEvent(new CustomEvent(OPEN_RADIO_CHOOSER_EVENT));
+  }
+
+  openRepeaterMonitor() {
+    window.dispatchEvent(new CustomEvent(OPEN_REPEATER_MONITOR_EVENT));
   }
 
   async sendAdvertToMesh(shouldRelayThroughRepeaters) {
@@ -155,6 +171,8 @@ export class StatusHeader extends LitElement {
     const sendersInRange = this.messageRouteIndex.listSendersHeardThroughNode(ownRepeater.publicKey);
     const signalQuality = findSignalQualityForSnr(linkToBase?.latestSnr);
     const lastSeenMs = Math.max(linkToBase?.lastSeenMs ?? 0, ownRepeater.lastAdvertMs ?? 0);
+    // The radio sends a request only to a contact. So the login and the status show only while the repeater is a contact on the radio.
+    const monitor = sharedMeshClient.repeaterMonitor?.repeaterPublicKey === ownRepeater.publicKey ? sharedMeshClient.repeaterMonitor : null;
     return html`
       <div class="block__heading">
         <span class="block__kicker">${renderIcon(mdiRadioTower, 14)}Your repeater</span>
@@ -162,11 +180,39 @@ export class StatusHeader extends LitElement {
         ${lastSeenMs > 0 ? html`<span class="block__updated">heard ${formatElapsedTimeSince(lastSeenMs)}</span>` : nothing}
       </div>
       <div class="chips">
+        ${this.renderRepeaterStatusChips(monitor)}
         <span class="chip" style="--chip-accent:${signalQuality.color}">${renderIcon(mdiSineWave, 13)}${Number.isFinite(linkToBase?.latestSnr) ? html`<b>${formatSnr(linkToBase.latestSnr)}</b> at the radio` : 'No signal reading yet'}</span>
         <span class="chip">${relaysIntoRepeater.length} ${relaysIntoRepeater.length === 1 ? 'repeater' : 'repeaters'} seen relaying to it</span>
         <span class="chip">${sendersInRange.length} ${sendersInRange.length === 1 ? 'person' : 'people'} heard through it</span>
+        ${this.renderRepeaterLoginOrDetailsChip(monitor)}
       </div>
     `;
+  }
+
+  renderRepeaterStatusChips(monitor) {
+    const status = monitor?.status;
+    if (!monitor?.hasLogin || !status) return nothing;
+    const chargePercent = estimateLithiumCellChargePercent(status.batteryMillivolts);
+    const battery = BATTERY_ICON_AND_COLOR_BY_LEVEL[findBatteryLevel(status.batteryMillivolts)] ?? { iconPath: mdiBattery, color: null };
+    const temperatureReading = findFirstTemperatureReading(monitor.sensorReadings);
+    return html`
+      ${hasBatteryReading(status) ? html`
+        <button class="chip chip--button" style=${battery.color ? `--chip-accent:${battery.color}` : ''} title="Battery of the repeater" @click=${this.openRepeaterMonitor}>
+          ${renderIcon(battery.iconPath, 14)}<b>${formatBatteryVoltage(status.batteryMillivolts)}</b>${chargePercent === null ? nothing : html`about ${chargePercent}%`}
+        </button>` : nothing}
+      <span class="chip" title="Time since the repeater started">${renderIcon(mdiTimerOutline, 13)}up ${formatUptime(status.uptimeSeconds)}</span>
+      <span class="chip" title="Noise floor at the repeater">${renderIcon(mdiWaveform, 13)}${status.noiseFloorDbm} dBm noise</span>
+      <span class="chip" title="Share of the uptime that the repeater transmitted">${renderIcon(mdiBroadcast, 13)}${formatAirTimeShare(status.transmitAirTimeSeconds, status.uptimeSeconds)} airtime</span>
+      ${temperatureReading ? html`<span class="chip" title="Temperature at the repeater">${renderIcon(mdiThermometer, 13)}${formatSensorReading(temperatureReading).valueText}</span>` : nothing}
+    `;
+  }
+
+  renderRepeaterLoginOrDetailsChip(monitor) {
+    if (!monitor) return nothing;
+    if (!monitor.hasLogin) return html`<button class="chip chip--action" @click=${this.openRepeaterMonitor}>${renderIcon(mdiKeyVariant, 13)}${monitor.isLoggingIn ? 'Logging in…' : 'Log in to see the battery'}</button>`;
+    if (monitor.isReadingStatus) return html`<button class="chip chip--action" @click=${this.openRepeaterMonitor}>Reading the status…</button>`;
+    if (monitor.problem) return html`<button class="chip chip--button chip--problem" title=${monitor.statusReadAtMs ? `Status read ${formatElapsedTimeSince(monitor.statusReadAtMs)}` : ''} @click=${this.openRepeaterMonitor}>${monitor.problem}${renderIcon(mdiChevronRight, 13)}</button>`;
+    return html`<button class="chip chip--action" title=${monitor.statusReadAtMs ? `Status read ${formatElapsedTimeSince(monitor.statusReadAtMs)}` : ''} @click=${this.openRepeaterMonitor}>${monitor.status ? 'Details' : 'No status yet'}${renderIcon(mdiChevronRight, 13)}</button>`;
   }
 
   static styles = [
@@ -176,7 +222,7 @@ export class StatusHeader extends LitElement {
       .status-panel {
         position: relative;
         display: grid;
-        grid-template-columns: auto minmax(0, 1.2fr) minmax(0, 1fr) auto;
+        grid-template-columns: auto minmax(0, 1fr) minmax(0, 1.5fr) auto;
         align-items: center;
         gap: 8px 24px;
         padding: 12px 16px;
@@ -309,6 +355,8 @@ export class StatusHeader extends LitElement {
       .chip b { color: var(--chip-accent, inherit); font-variant-numeric: tabular-nums; }
       .chip--problem { border-color: color-mix(in srgb, var(--mesh-danger) 50%, transparent); white-space: normal; }
       .chip--action { cursor: pointer; border-style: dashed; font: inherit; font-size: 11.5px; font-weight: 600; }
+      .chip--button { cursor: pointer; font: inherit; font-size: 11.5px; font-weight: 550; }
+      .chip--button:hover { border-color: color-mix(in srgb, var(--mesh-accent) 65%, transparent); }
       .chip--action:hover { border-color: color-mix(in srgb, var(--mesh-accent) 65%, transparent); color: var(--mesh-accent-text); }
       .header-actions { align-self: start; display: flex; align-items: center; gap: 8px; }
       .advert { position: relative; }

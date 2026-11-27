@@ -1,5 +1,6 @@
 import { EventEmitter } from 'node:events';
 import { Constants, NodeJSSerialConnection, TCPConnection } from '@liamcottle/meshcore.js';
+import { buildNeighbourListRequest, parseNeighbourList, parseRepeaterStatus, parseSensorReadings } from './repeater-answer-parsing.js';
 
 export const CONNECTION_KIND_SERIAL = 'serial';
 export const CONNECTION_KIND_TCP = 'tcp';
@@ -15,6 +16,12 @@ const CHANNEL_NAME_MAXIMUM_BYTES = 31;
 const COMMAND_CODE_SET_HOP_ID_SIZE = 61;
 const KILOHERTZ_PER_MEGAHERTZ = 1000;
 const HERTZ_PER_KILOHERTZ = 1000;
+const RADIO_ERROR_CODE_CONTACT_NOT_FOUND = 2;
+const EXTRA_WAIT_FOR_REMOTE_ANSWER_MS = 2000;
+const REMOTE_KEY_PREFIX_HEX_LENGTH = 12;
+const LOGIN_PERMISSION_ADMIN = 1;
+const NEIGHBOUR_KEY_PREFIX_BYTE_COUNT = 4;
+const MAXIMUM_NEIGHBOURS_IN_ONE_ANSWER = 14;
 
 const toHex = (bytes) => Buffer.from(bytes).toString('hex');
 const readTextUntilNul = (text) => String(text ?? '').split('\u0000')[0].trim();
@@ -27,6 +34,9 @@ function rejectAfterTimeout(promise, description) {
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }
 
+// A remote node gave no answer in the time that the radio estimated. The node is out of range, or it refused the request.
+export class RemoteNodeDidNotAnswerError extends Error {}
+
 // The link to one companion radio. It keeps the connection open, reads the radio data, and reports what the radio
 // receives. The radio accepts one request at a time, so each request waits for the request before it.
 export class CompanionRadioLink extends EventEmitter {
@@ -37,6 +47,7 @@ export class CompanionRadioLink extends EventEmitter {
     this.isConnected = false;
     this.shouldStayConnected = false;
     this.pendingRadioRequest = Promise.resolve();
+    this.pendingRemoteNodeRequest = Promise.resolve();
     this.reconnectTimer = null;
     this.contactRefreshTimer = null;
     this.isSyncingWaitingMessages = false;
@@ -303,5 +314,104 @@ export class CompanionRadioLink extends EventEmitter {
   async deleteChannel(channelIndex) {
     await this.runRadioRequest('delete channel', (connection) => connection.deleteChannel(channelIndex).catch(() => { throw new Error('The radio refused to delete the channel'); }));
     await this.reloadChannels();
+  }
+
+  // ---- Requests to a remote node ----
+
+  sendCommandAndWaitForSentAnswer(connection, description, sendCommand) {
+    return new Promise((resolve, reject) => {
+      const stopListening = () => {
+        connection.off(Constants.ResponseCodes.Sent, resolveOnSentAnswer);
+        connection.off(Constants.ResponseCodes.Err, rejectOnErrorAnswer);
+      };
+      const resolveOnSentAnswer = (sentAnswer) => { stopListening(); resolve(sentAnswer); };
+      const rejectOnErrorAnswer = (errorAnswer) => {
+        stopListening();
+        reject(new Error(errorAnswer?.errCode === RADIO_ERROR_CODE_CONTACT_NOT_FOUND ? 'The radio does not have this node as a contact' : `The radio refused: ${description}`));
+      };
+      connection.once(Constants.ResponseCodes.Sent, resolveOnSentAnswer);
+      connection.once(Constants.ResponseCodes.Err, rejectOnErrorAnswer);
+      Promise.resolve(sendCommand(connection)).catch((error) => { stopListening(); reject(error); });
+    });
+  }
+
+  // The radio keeps one request to a remote node at a time, and a new request cancels the request before it.
+  // So each request waits for the answer to the request before it. Other radio requests continue during the wait.
+  requestAnswerFromRemoteNode({ description, sendRequestCommand, answerPushCode, isAnswerToRequest }) {
+    const sendRequestAndWaitForAnswer = async () => {
+      const connection = this.connection;
+      if (!connection || !this.isConnected) throw new Error('The companion radio is not connected');
+      // The answer can arrive in the same data block as the "sent" answer. So the link listens before it sends.
+      const answersBeforeSentAnswer = [];
+      let receiveAnswer = (answer) => answersBeforeSentAnswer.push(answer);
+      const passAnswerToReceiver = (answer) => receiveAnswer(answer);
+      let noAnswerTimer = null;
+      connection.on(answerPushCode, passAnswerToReceiver);
+      try {
+        const sentAnswer = await this.runRadioRequest(description, (connectionAtSendTime) => {
+          if (connectionAtSendTime !== connection) throw new Error('The connection to the radio changed');
+          return this.sendCommandAndWaitForSentAnswer(connection, description, sendRequestCommand);
+        });
+        return await new Promise((resolve, reject) => {
+          noAnswerTimer = setTimeout(() => reject(new RemoteNodeDidNotAnswerError(`No answer came: ${description}`)), sentAnswer.estTimeout + EXTRA_WAIT_FOR_REMOTE_ANSWER_MS);
+          receiveAnswer = (answer) => { if (isAnswerToRequest(answer, sentAnswer)) resolve(answer); };
+          answersBeforeSentAnswer.forEach(receiveAnswer);
+        });
+      } finally {
+        clearTimeout(noAnswerTimer);
+        connection.off(answerPushCode, passAnswerToReceiver);
+      }
+    };
+    const answer = this.pendingRemoteNodeRequest.then(sendRequestAndWaitForAnswer, sendRequestAndWaitForAnswer);
+    this.pendingRemoteNodeRequest = answer.catch(() => {});
+    return answer;
+  }
+
+  // A repeater gives no answer to a wrong password. The request then ends with RemoteNodeDidNotAnswerError.
+  async logInToRemoteNode(publicKeyHex, password) {
+    const publicKey = Buffer.from(publicKeyHex, 'hex');
+    const loginAnswer = await this.requestAnswerFromRemoteNode({
+      description: 'log in to the repeater',
+      sendRequestCommand: (connection) => connection.sendCommandSendLogin(publicKey, password),
+      answerPushCode: Constants.PushCodes.LoginSuccess,
+      isAnswerToRequest: (answer) => toHex(answer.pubKeyPrefix) === publicKeyHex.slice(0, REMOTE_KEY_PREFIX_HEX_LENGTH),
+    });
+    // The first byte of the answer holds the permission level. The library names it "reserved".
+    return { hasAdminRights: loginAnswer.reserved === LOGIN_PERMISSION_ADMIN };
+  }
+
+  async readRemoteNodeStatus(publicKeyHex) {
+    const publicKey = Buffer.from(publicKeyHex, 'hex');
+    const statusAnswer = await this.requestAnswerFromRemoteNode({
+      description: 'status of the repeater',
+      sendRequestCommand: (connection) => connection.sendCommandSendStatusReq(publicKey),
+      answerPushCode: Constants.PushCodes.StatusResponse,
+      isAnswerToRequest: (answer) => toHex(answer.pubKeyPrefix) === publicKeyHex.slice(0, REMOTE_KEY_PREFIX_HEX_LENGTH),
+    });
+    return parseRepeaterStatus(statusAnswer.statusData);
+  }
+
+  async readRemoteNodeSensorReadings(publicKeyHex) {
+    const publicKey = Buffer.from(publicKeyHex, 'hex');
+    const telemetryAnswer = await this.requestAnswerFromRemoteNode({
+      description: 'sensor readings of the repeater',
+      sendRequestCommand: (connection) => connection.sendCommandSendTelemetryReq(publicKey),
+      answerPushCode: Constants.PushCodes.TelemetryResponse,
+      isAnswerToRequest: (answer) => toHex(answer.pubKeyPrefix) === publicKeyHex.slice(0, REMOTE_KEY_PREFIX_HEX_LENGTH),
+    });
+    return parseSensorReadings(telemetryAnswer.lppSensorData);
+  }
+
+  // One answer holds the neighbours that the repeater heard last. The answer also gives the total count.
+  async readRemoteNodeNeighbours(publicKeyHex) {
+    const publicKey = Buffer.from(publicKeyHex, 'hex');
+    const request = buildNeighbourListRequest({ maximumNeighbourCount: MAXIMUM_NEIGHBOURS_IN_ONE_ANSWER, keyPrefixByteCount: NEIGHBOUR_KEY_PREFIX_BYTE_COUNT });
+    const neighbourAnswer = await this.requestAnswerFromRemoteNode({
+      description: 'neighbours of the repeater',
+      sendRequestCommand: (connection) => connection.sendCommandSendBinaryReq(publicKey, request),
+      answerPushCode: Constants.PushCodes.BinaryResponse,
+      isAnswerToRequest: (answer, sentAnswer) => answer.tag === sentAnswer.expectedAckCrc,
+    });
+    return parseNeighbourList({ answerBytes: neighbourAnswer.responseData, keyPrefixByteCount: NEIGHBOUR_KEY_PREFIX_BYTE_COUNT, answerReceivedAtMs: Date.now() });
   }
 }

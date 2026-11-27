@@ -19,6 +19,7 @@ export class MeshClient extends EventTarget {
     this.messagesById = new Map();
     this.hasSnapshot = false;
     this.hasDesktopShell = false;
+    this.repeaterMonitor = null;
     this.isBackendReachable = false;
     this.revision = 0;
     this.webSocket = null;
@@ -60,6 +61,7 @@ export class MeshClient extends EventTarget {
         this.freeChannelSlotIndexes = update.snapshot.freeChannelSlotIndexes;
         this.settings = update.snapshot.settings;
         this.hasDesktopShell = Boolean(update.snapshot.hasDesktopShell);
+        this.repeaterMonitor = update.snapshot.repeaterMonitor ?? null;
         this.messagesById = new Map(update.snapshot.messages.map((message) => [message.id, message]));
         this.cachedContactNodes = null;
         this.hasSnapshot = true;
@@ -90,6 +92,10 @@ export class MeshClient extends EventTarget {
         this.reportChange('message', { message: update.message, isNewMessage });
         break;
       }
+      case 'repeater-monitor-changed':
+        this.repeaterMonitor = update.repeaterMonitor;
+        this.reportChange('repeater-monitor');
+        break;
       case 'node-directory-changed':
         sharedNodeDirectory.reloadFromUrl(DEFAULT_NODE_DIRECTORY_URL).then(() => this.reportChange('node-directory'));
         break;
