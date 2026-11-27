@@ -7,6 +7,7 @@ export const DEFAULT_SETTINGS = {
   companionMapPosition: null,
   notifyOnDirectMessage: true,
   notifyOnMention: true,
+  playNotificationSound: true,
   regionalProfile: 'meshcore-default',
   downloadPublicNodeMap: true,
   alwaysOpenChosenRadio: true,

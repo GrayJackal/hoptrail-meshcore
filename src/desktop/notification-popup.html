@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>MeshCore Desktop notifications</title>
+<style>
+  :root {
+    --card-background: #171a21;
+    --card-border: rgba(255, 255, 255, 0.1);
+    --text: #e6e8ee;
+    --text-muted: #9aa0ab;
+    --accent: #22d3ee;
+    --accent-secondary: #a78bfa;
+  }
+  @media (prefers-color-scheme: light) {
+    :root {
+      --card-background: #ffffff;
+      --card-border: rgba(17, 24, 39, 0.12);
+      --text: #1c1c1e;
+      --text-muted: #6b7280;
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: transparent; overflow: hidden; font-family: 'Segoe UI', Roboto, system-ui, sans-serif; user-select: none; }
+  #stack { display: flex; flex-direction: column; gap: 10px; padding: 14px; }
+  .card {
+    position: relative;
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    gap: 12px;
+    align-items: start;
+    padding: 13px 12px 15px 14px;
+    border-radius: 16px;
+    border: 1px solid var(--card-border);
+    background: var(--card-background);
+    color: var(--text);
+    box-shadow: 0 10px 22px -10px rgba(0, 0, 0, 0.55);
+    overflow: hidden;
+    cursor: pointer;
+    animation: card-in 0.36s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .card::before {
+    content: '';
+    position: absolute;
+    inset: 0 auto 0 0;
+    width: 4px;
+    background: linear-gradient(180deg, var(--accent), var(--accent-secondary));
+  }
+  .card:hover { border-color: color-mix(in srgb, var(--accent) 55%, transparent); }
+  .card[data-leaving] { animation: card-out 0.24s ease-in forwards; }
+  @keyframes card-in { from { opacity: 0; transform: translateX(36px); } }
+  @keyframes card-out { to { opacity: 0; transform: translateX(36px); } }
+  .avatar {
+    width: 40px;
+    height: 40px;
+    border-radius: 13px;
+    display: grid;
+    place-items: center;
+    font-size: 14px;
+    font-weight: 700;
+    color: #06202a;
+    background: linear-gradient(135deg, hsl(var(--avatar-hue) 82% 66%), hsl(calc(var(--avatar-hue) + 50) 78% 70%));
+  }
+  .context { font-size: 11px; font-weight: 650; letter-spacing: 0.07em; text-transform: uppercase; color: var(--accent); }
+  .title { margin-top: 1px; font-size: 14.5px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .body { margin-top: 3px; font-size: 13px; line-height: 1.4; color: var(--text-muted); display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+  .close { width: 24px; height: 24px; border: none; border-radius: 8px; background: transparent; color: var(--text-muted); font-size: 16px; line-height: 1; cursor: pointer; opacity: 0; transition: opacity 0.15s; }
+  .card:hover .close { opacity: 1; }
+  .close:hover { background: color-mix(in srgb, var(--text) 12%, transparent); color: var(--text); }
+  .time-left { position: absolute; left: 4px; right: 0; bottom: 0; height: 2px; background: linear-gradient(90deg, var(--accent), var(--accent-secondary)); transform-origin: left; animation: time-left linear forwards; opacity: 0.7; }
+  .card:hover .time-left { animation-play-state: paused; }
+  @keyframes time-left { to { transform: scaleX(0); } }
+</style>
+</head>
+<body>
+<div id="stack"></div>
+<script>
+  const SHOW_TIME_MS = 8000;
+  const LEAVE_ANIMATION_MS = 240;
+  const MAXIMUM_CARDS = 4;
+  const stack = document.getElementById('stack');
+  let audioContext = null;
+
+  function calculateNameHue(name) {
+    let hash = 0;
+    for (const character of String(name)) hash = (hash * 31 + character.codePointAt(0)) % 360;
+    return hash;
+  }
+
+  function buildInitials(name) {
+    const words = String(name).replace(/[^\p{L}\p{N}\s]/gu, ' ').trim().split(/\s+/).filter(Boolean);
+    if (words.length === 0) return '?';
+    return (words.length === 1 ? Array.from(words[0]).slice(0, 2).join('') : Array.from(words[0])[0] + Array.from(words[1])[0]).toUpperCase();
+  }
+
+  function reportContentHeight() {
+    window.notificationPopup.reportContentHeight(stack.childElementCount === 0 ? 0 : Math.ceil(stack.getBoundingClientRect().height));
+  }
+
+  function removeCard(card) {
+    if (card.dataset.leaving !== undefined) return;
+    card.dataset.leaving = '';
+    setTimeout(() => {
+      card.remove();
+      reportContentHeight();
+    }, LEAVE_ANIMATION_MS);
+  }
+
+  function addElement(parent, tagName, className, text) {
+    const element = document.createElement(tagName);
+    element.className = className;
+    if (text !== undefined) element.textContent = text;
+    parent.append(element);
+    return element;
+  }
+
+  function addCard({ title, contextLabel, body, conversationKey }) {
+    const card = addElement(stack, 'div', 'card');
+    addElement(card, 'div', 'avatar', buildInitials(title)).style.setProperty('--avatar-hue', calculateNameHue(title));
+    const textColumn = addElement(card, 'div', '');
+    addElement(textColumn, 'div', 'context', contextLabel);
+    addElement(textColumn, 'div', 'title', title);
+    addElement(textColumn, 'div', 'body', body);
+    const closeButton = addElement(card, 'button', 'close', '×');
+    const timeLeftBar = addElement(card, 'div', 'time-left');
+    timeLeftBar.style.animationDuration = `${SHOW_TIME_MS}ms`;
+    // The bar stops while the pointer is on the card, so the card stays until the user read it.
+    timeLeftBar.addEventListener('animationend', () => removeCard(card));
+    closeButton.addEventListener('click', (event) => {
+      event.stopPropagation();
+      removeCard(card);
+    });
+    card.addEventListener('click', () => {
+      if (conversationKey) window.notificationPopup.openConversation(conversationKey);
+      removeCard(card);
+    });
+    while (stack.childElementCount > MAXIMUM_CARDS) stack.firstElementChild.remove();
+  }
+
+  function playChime() {
+    audioContext ??= new AudioContext();
+    const startTime = audioContext.currentTime;
+    for (const [frequencyHz, delaySeconds] of [[784, 0], [1047, 0.13]]) {
+      const oscillator = audioContext.createOscillator();
+      const gain = audioContext.createGain();
+      oscillator.type = 'sine';
+      oscillator.frequency.value = frequencyHz;
+      gain.gain.setValueAtTime(0, startTime + delaySeconds);
+      gain.gain.linearRampToValueAtTime(0.16, startTime + delaySeconds + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, startTime + delaySeconds + 0.5);
+      oscillator.connect(gain).connect(audioContext.destination);
+      oscillator.start(startTime + delaySeconds);
+      oscillator.stop(startTime + delaySeconds + 0.55);
+    }
+  }
+
+  window.notificationPopup.listenForNotificationsToShow(({ notifications, shouldPlaySound }) => {
+    for (const notification of notifications) addCard(notification);
+    reportContentHeight();
+    if (shouldPlaySound) playChime();
+  });
+</script>
+</body>
+</html>

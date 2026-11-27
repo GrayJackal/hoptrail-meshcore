@@ -10,7 +10,7 @@ It stays connected in the system tray, so it records messages and routes while t
 - **Map:** your radio, your contacts, and the links that the message routes prove.
 - **Message routes:** click a message to see the repeaters that relayed it, drawn on the map. The radio reports the route only while a program listens, which is why the app stays connected.
 - **Your repeater:** choose a repeater in the settings. The map then shows which repeaters relay to it and which people are in its direct range.
-- **Notifications:** for a direct message and for a mention of your name in a channel.
+- **Notifications:** a popup at the bottom right of the screen, with a sound, for a direct message and for a mention of your name in a channel. The popup is a window of the app, so it shows also while the system is set to Do Not Disturb.
 - **Advertise:** a button in the header sends an advert of your radio, to the nodes in range or to the whole mesh.
 - **Radio setup:** install or update the MeshCore firmware on a board and give it its name.
 

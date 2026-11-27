@@ -1,8 +1,8 @@
-import { BrowserWindow, Menu, Notification, Tray, app, nativeImage, shell } from 'electron';
-import { execFile } from 'node:child_process';
+import { BrowserWindow, Menu, Tray, app, nativeImage, shell } from 'electron';
 import { fileURLToPath } from 'node:url';
 import { DashboardServer } from '../backend/DashboardServer.js';
 import { MeshSession } from '../backend/MeshSession.js';
+import { NotificationPopup } from './NotificationPopup.js';
 
 const APPLICATION_NAME = 'MeshCore Desktop';
 const APPLICATION_USER_MODEL_ID = 'app.meshcore.desktop';
@@ -12,6 +12,7 @@ const WINDOW_ICON_FILE = fileURLToPath(new URL('../../assets/app-icon.png', impo
 const NOTIFICATION_COLLECT_MS = 1500;
 const MAXIMUM_SEPARATE_NOTIFICATIONS = 3;
 const NOTIFICATION_TEXT_MAXIMUM_LENGTH = 180;
+const CHANNEL_CONVERSATION_KEY_PREFIX = 'channel:';
 
 const readCommandLineOption = (optionName) => process.argv.find((argument) => argument.startsWith(`--${optionName}=`))?.slice(optionName.length + 3);
 
@@ -20,6 +21,7 @@ let tray = null;
 let meshSession = null;
 let dashboardServer = null;
 let dashboardUrl = null;
+let notificationPopup = null;
 let isQuitting = false;
 let pendingNotifications = [];
 let notificationTimer = null;
@@ -84,7 +86,7 @@ function createTrayIcon() {
     },
     {
       label: 'Show a test notification',
-      click: () => new Notification({ title: APPLICATION_NAME, body: 'Notifications work. A direct message looks like this.' }).show(),
+      click: () => showNotificationsInPopup([{ title: APPLICATION_NAME, contextLabel: 'Test', body: 'Notifications work. A direct message looks like this.', conversationKey: null }]),
     },
     { type: 'separator' },
     { label: 'Quit', click: () => { isQuitting = true; app.quit(); } },
@@ -103,17 +105,18 @@ function registerOrRemoveStartWithSystem() {
   app.setLoginItemSettings({ openAtLogin: shouldStartWithSystem, args: ['--hidden'] });
 }
 
-// Windows shows a banner only for an app that it knows. The installer makes a Start menu shortcut that names the
-// app. A run from the source has no shortcut, so this registers the name for the current user.
-function registerNotificationSenderForDevelopmentRun() {
-  if (app.isPackaged || process.platform !== 'win32') return;
-  const registryKey = `HKCU\\Software\\Classes\\AppUserModelId\\${APPLICATION_USER_MODEL_ID}`;
-  execFile('reg.exe', ['add', registryKey, '/v', 'DisplayName', '/d', APPLICATION_NAME, '/f'], () => {});
-  execFile('reg.exe', ['add', registryKey, '/v', 'IconUri', '/d', WINDOW_ICON_FILE, '/f'], () => {});
+function shouldNotify() {
+  return !(mainWindow?.isVisible() && mainWindow.isFocused());
 }
 
-function shouldNotify() {
-  return Notification.isSupported() && !(mainWindow?.isVisible() && mainWindow.isFocused());
+function showNotificationsInPopup(notifications) {
+  notificationPopup.showNotifications({ notifications, shouldPlaySound: meshSession.settings.values.playNotificationSound !== false });
+}
+
+function findChannelNameForConversation(conversationKey) {
+  if (!conversationKey.startsWith(CHANNEL_CONVERSATION_KEY_PREFIX)) return null;
+  const channelIndex = Number(conversationKey.slice(CHANNEL_CONVERSATION_KEY_PREFIX.length));
+  return meshSession.channels.find((channel) => channel.channelIndex === channelIndex)?.name || null;
 }
 
 function showConversationInWindow(conversationKey) {
@@ -129,25 +132,19 @@ function queueNotification(notification) {
     const notifications = pendingNotifications;
     pendingNotifications = [];
     if (notifications.length > MAXIMUM_SEPARATE_NOTIFICATIONS) {
-      const summary = new Notification({ title: APPLICATION_NAME, body: `${notifications.length} new messages for you` });
-      summary.on('click', () => showConversationInWindow(notifications.at(-1).conversationKey));
-      summary.show();
+      showNotificationsInPopup([{ title: APPLICATION_NAME, contextLabel: 'New messages', body: `${notifications.length} new messages for you`, conversationKey: notifications.at(-1).conversationKey }]);
       return;
     }
-    for (const { title, body, conversationKey } of notifications) {
-      const toast = new Notification({ title, body: body.length > NOTIFICATION_TEXT_MAXIMUM_LENGTH ? `${body.slice(0, NOTIFICATION_TEXT_MAXIMUM_LENGTH)}…` : body });
-      toast.on('click', () => showConversationInWindow(conversationKey));
-      toast.show();
-    }
+    showNotificationsInPopup(notifications.map((notification) => ({ ...notification, body: notification.body.length > NOTIFICATION_TEXT_MAXIMUM_LENGTH ? `${notification.body.slice(0, NOTIFICATION_TEXT_MAXIMUM_LENGTH)}…` : notification.body })));
   }, NOTIFICATION_COLLECT_MS);
 }
 
 function listenForMessagesThatNeedNotification() {
   meshSession.on('direct-message-received', (message) => {
-    if (meshSession.settings.values.notifyOnDirectMessage && shouldNotify()) queueNotification({ title: message.senderName, body: message.text, conversationKey: message.conversationKey });
+    if (meshSession.settings.values.notifyOnDirectMessage && shouldNotify()) queueNotification({ title: message.senderName, contextLabel: 'Direct message', body: message.text, conversationKey: message.conversationKey });
   });
   meshSession.on('mention-received', (message) => {
-    if (meshSession.settings.values.notifyOnMention && shouldNotify()) queueNotification({ title: `${message.senderName} mentioned you`, body: message.text, conversationKey: message.conversationKey });
+    if (meshSession.settings.values.notifyOnMention && shouldNotify()) queueNotification({ title: message.senderName, contextLabel: `Mention in ${findChannelNameForConversation(message.conversationKey) ?? 'a channel'}`, body: message.text, conversationKey: message.conversationKey });
   });
 }
 
@@ -155,7 +152,6 @@ if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
   app.setAppUserModelId(APPLICATION_USER_MODEL_ID);
-  registerNotificationSenderForDevelopmentRun();
   app.on('second-instance', showMainWindow);
   app.on('before-quit', () => { isQuitting = true; });
   // The app stays in the tray when the window is closed.
@@ -169,6 +165,7 @@ if (!app.requestSingleInstanceLock()) {
     dashboardServer = new DashboardServer({ meshSession, frontendDirectoryPath: FRONTEND_DIRECTORY });
     dashboardUrl = (await dashboardServer.start()).url;
     console.log(`${APPLICATION_NAME} page: ${dashboardUrl}`);
+    notificationPopup = new NotificationPopup({ openConversationInMainWindow: showConversationInWindow });
     listenForMessagesThatNeedNotification();
     registerOrRemoveStartWithSystem();
     meshSession.on('update', (update) => {
@@ -178,6 +175,7 @@ if (!app.requestSingleInstanceLock()) {
     if (!process.argv.includes('--hidden')) createMainWindow();
   });
   app.on('quit', () => {
+    notificationPopup?.closePopupWindow();
     dashboardServer?.stop();
     meshSession?.stop();
   });

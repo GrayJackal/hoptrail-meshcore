@@ -22,6 +22,7 @@ export class SettingsDialog extends LitElement {
     longitudeText: { state: true },
     notifyOnDirectMessage: { state: true },
     notifyOnMention: { state: true },
+    playNotificationSound: { state: true },
     regionalProfile: { state: true },
     downloadPublicNodeMap: { state: true },
     alwaysOpenChosenRadio: { state: true },
@@ -45,6 +46,7 @@ export class SettingsDialog extends LitElement {
     this.longitudeText = settings.companionMapPosition ? String(settings.companionMapPosition.longitude) : '';
     this.notifyOnDirectMessage = settings.notifyOnDirectMessage !== false;
     this.notifyOnMention = settings.notifyOnMention !== false;
+    this.playNotificationSound = settings.playNotificationSound !== false;
     this.regionalProfile = settings.regionalProfile ?? REGIONAL_PROFILE_MESHCORE_DEFAULT;
     this.downloadPublicNodeMap = settings.downloadPublicNodeMap !== false;
     this.alwaysOpenChosenRadio = settings.alwaysOpenChosenRadio !== false;
@@ -97,6 +99,7 @@ export class SettingsDialog extends LitElement {
       companionMapPosition: hasPosition ? { latitude, longitude } : null,
       notifyOnDirectMessage: this.notifyOnDirectMessage,
       notifyOnMention: this.notifyOnMention,
+      playNotificationSound: this.playNotificationSound,
       regionalProfile: this.regionalProfile,
       downloadPublicNodeMap: this.downloadPublicNodeMap,
       alwaysOpenChosenRadio: this.alwaysOpenChosenRadio,
@@ -199,6 +202,7 @@ export class SettingsDialog extends LitElement {
             <legend>Notifications</legend>
             <label class="check"><input type="checkbox" .checked=${this.notifyOnDirectMessage} @change=${(event) => { this.notifyOnDirectMessage = event.target.checked; }} /><span>When a direct message arrives</span></label>
             <label class="check"><input type="checkbox" .checked=${this.notifyOnMention} @change=${(event) => { this.notifyOnMention = event.target.checked; }} /><span>When a person mentions you in a channel</span></label>
+            ${sharedMeshClient.hasDesktopShell ? html`<label class="check"><input type="checkbox" .checked=${this.playNotificationSound} @change=${(event) => { this.playNotificationSound = event.target.checked; }} /><span>Play a sound</span></label>` : nothing}
           </fieldset>
 
           <fieldset>
