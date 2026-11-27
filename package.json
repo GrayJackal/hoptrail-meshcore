@@ -33,7 +33,8 @@
     "start": "npm run build && electron .",
     "headless": "npm run build && node src/backend/run-headless.js",
     "icons": "node tools/generate-app-icons.mjs",
-    "package": "npm run build && electron-builder --win"
+    "package": "npm run build && electron-builder --win --publish never",
+    "package:local": "npm run build && electron-builder --win --publish never --config.win.signAndEditExecutable=false"
   },
   "build": {
     "appId": "app.meshcore.desktop",
@@ -54,12 +55,13 @@
       "target": [
         "nsis"
       ],
-      "icon": "assets/app-icon.png",
-      "signAndEditExecutable": false
+      "icon": "assets/app-icon.png"
     },
     "nsis": {
       "oneClick": false,
-      "allowToChangeInstallationDirectory": true
-    }
+      "allowToChangeInstallationDirectory": true,
+      "artifactName": "MeshCore-Desktop-Setup-${version}.${ext}"
+    },
+    "copyright": "Copyright (c) 2026 GrayJackal"
   }
 }

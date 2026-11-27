@@ -1,4 +1,5 @@
 import { BrowserWindow, Menu, Notification, Tray, app, nativeImage, shell } from 'electron';
+import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { DashboardServer } from '../backend/DashboardServer.js';
 import { MeshSession } from '../backend/MeshSession.js';
@@ -102,6 +103,15 @@ function registerOrRemoveStartWithSystem() {
   app.setLoginItemSettings({ openAtLogin: shouldStartWithSystem, args: ['--hidden'] });
 }
 
+// Windows shows a banner only for an app that it knows. The installer makes a Start menu shortcut that names the
+// app. A run from the source has no shortcut, so this registers the name for the current user.
+function registerNotificationSenderForDevelopmentRun() {
+  if (app.isPackaged || process.platform !== 'win32') return;
+  const registryKey = `HKCU\\Software\\Classes\\AppUserModelId\\${APPLICATION_USER_MODEL_ID}`;
+  execFile('reg.exe', ['add', registryKey, '/v', 'DisplayName', '/d', APPLICATION_NAME, '/f'], () => {});
+  execFile('reg.exe', ['add', registryKey, '/v', 'IconUri', '/d', WINDOW_ICON_FILE, '/f'], () => {});
+}
+
 function shouldNotify() {
   return Notification.isSupported() && !(mainWindow?.isVisible() && mainWindow.isFocused());
 }
@@ -145,6 +155,7 @@ if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
   app.setAppUserModelId(APPLICATION_USER_MODEL_ID);
+  registerNotificationSenderForDevelopmentRun();
   app.on('second-instance', showMainWindow);
   app.on('before-quit', () => { isQuitting = true; });
   // The app stays in the tray when the window is closed.

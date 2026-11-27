@@ -36,11 +36,13 @@ The first start shows the "Choose your radio" page. Select the USB port of the r
 
 After you choose a radio, the app opens that radio at each start, starts with the computer, and keeps running in the background when you close the window. The settings turn each of these off. The arrow at the top left of the dashboard goes back to the radio page.
 
-To make an installer for Windows:
+GitHub Actions builds the installer for each version tag. To make an installer on your own computer:
 
 ```powershell
-npm run package
+npm run package:local
 ```
+
+To remove the app, use "Installed apps" in the Windows settings.
 
 ## Run it without a window
 
@@ -104,6 +106,14 @@ The setup has two sets of conventions. Select them in the setup or in the settin
 
 - **MeshCore defaults** (the default): a free name, and the radio keeps its radio settings and its hop ID size unless you select a different value.
 - **Portugal (meshcore.pt)**: the name follows the rule of the Portuguese network for a client, for example `Alex C8` (C8 for 868 MHz, C4 for 433 MHz, `/M` for a mobile node). The setup suggests the "Portugal 868" radio settings and hop IDs of 2 bytes.
+
+## Code signing policy
+
+Free code signing provided by [SignPath.io](https://signpath.io), certificate by [SignPath Foundation](https://signpath.org). Signing is not active yet: the current release is unsigned.
+
+- Committers, reviewers and approvers: [GrayJackal](https://github.com/GrayJackal)
+- Each release is built from this repository by the workflow in `.github/workflows`.
+- Privacy policy: this program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it. It downloads map tiles, the public node list, the firmware list and the radio presets from the services that the [Privacy](#privacy) section lists.
 
 ## How it is built
 

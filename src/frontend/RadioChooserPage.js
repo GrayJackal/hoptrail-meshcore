@@ -91,9 +91,9 @@ export class RadioChooserPage extends LitElement {
     return connection.isConnected && connection.settings?.kind === CONNECTION_KIND_SERIAL && connection.settings.serialPortPath === port.path;
   }
 
-  async saveWhetherChosenRadioOpensAtStart(event) {
+  async saveCheckboxSetting(settingName, isChecked) {
     try {
-      await sharedMeshClient.runCommand('saveSettingChanges', { alwaysOpenChosenRadio: event.target.checked });
+      await sharedMeshClient.runCommand('saveSettingChanges', { [settingName]: isChecked });
     } catch (error) {
       this.problemText = `The setting was not saved: ${error?.message ?? error}`;
     }
@@ -203,7 +203,12 @@ export class RadioChooserPage extends LitElement {
             </form>
           </details>
 
-          <label class="check"><input type="checkbox" .checked=${sharedMeshClient.settings.alwaysOpenChosenRadio !== false} @change=${this.saveWhetherChosenRadioOpensAtStart} /><span>Always open this radio</span></label>
+          <div class="checks">
+            <label class="check"><input type="checkbox" .checked=${sharedMeshClient.settings.alwaysOpenChosenRadio !== false} @change=${(event) => this.saveCheckboxSetting('alwaysOpenChosenRadio', event.target.checked)} /><span>Always open this radio</span></label>
+            ${sharedMeshClient.hasDesktopShell ? html`
+              <label class="check"><input type="checkbox" .checked=${sharedMeshClient.settings.startWithSystem !== false} @change=${(event) => this.saveCheckboxSetting('startWithSystem', event.target.checked)} /><span>${navigator.userAgent.includes('Windows') ? 'Start with Windows' : 'Start with the computer'}</span></label>
+              <label class="check"><input type="checkbox" .checked=${sharedMeshClient.settings.keepRunningInBackground !== false} @change=${(event) => this.saveCheckboxSetting('keepRunningInBackground', event.target.checked)} /><span>Close to the background</span></label>` : nothing}
+          </div>
         </div>
       </div>
     `;
@@ -251,7 +256,8 @@ export class RadioChooserPage extends LitElement {
       .badge--connected { display: inline-flex; align-items: center; gap: 6px; border-color: color-mix(in srgb, var(--mesh-success) 55%, transparent); color: var(--mesh-text); }
       .choice[data-connected] { border-color: color-mix(in srgb, var(--mesh-success) 55%, transparent); }
       .choice[data-connected] .choice__icon { color: var(--mesh-success); }
-      .check { display: flex; align-items: center; gap: 9px; font-size: 12.5px; color: var(--mesh-text-muted); cursor: pointer; padding-top: 12px; border-top: 1px solid var(--mesh-border); }
+      .checks { display: flex; flex-wrap: wrap; gap: 8px 18px; padding-top: 12px; border-top: 1px solid var(--mesh-border); }
+      .check { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--mesh-text-muted); cursor: pointer; }
       .check input { width: 15px; height: 15px; accent-color: var(--mesh-accent-strong); }
       .badge--new { border-color: color-mix(in srgb, var(--mesh-success) 55%, transparent); color: var(--mesh-text); background: color-mix(in srgb, var(--mesh-success) 14%, transparent); }
       .ports__empty { display: flex; align-items: center; gap: 10px; padding: 16px 12px; border-radius: var(--mesh-radius-medium); border: 1px dashed var(--mesh-border); font-size: 13px; color: var(--mesh-text-muted); }
