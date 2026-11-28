@@ -3,6 +3,7 @@ import { EventEmitter } from 'node:events';
 import { join } from 'node:path';
 import { SerialPort } from 'serialport';
 import { CompanionRadioLink } from './CompanionRadioLink.js';
+import { CONTACT_SOURCE_ADVERT_PACKET, NODE_TYPE_CLIENT, buildContactLink, readContactFromLinkOrPublicKey } from './contact-link.js';
 import { DashboardSettings } from './DashboardSettings.js';
 import { INSTALL_STAGE_CONNECTING, installFirmwareOnEsp32 } from './firmware/Esp32FirmwareInstaller.js';
 import { FirmwareCatalog, INSTALL_METHOD_UF2 } from './firmware/FirmwareCatalog.js';
@@ -41,11 +42,21 @@ const REGIONAL_PROFILE_PORTUGAL = 'portugal';
 const WAIT_AFTER_FAILED_NODE_DIRECTORY_DOWNLOAD_MS = 60 * 60 * 1000;
 const RECIPIENT_KEY_PREFIX_PATTERN = /^[0-9a-f]{12,64}$/i;
 const RADIO_KEY_PREFIX_LENGTH = 12;
+const CONTACT_NAME_MAXIMUM_BYTES = 31;
+const KEY_CHARACTERS_IN_PLACEHOLDER_NAME = 8;
+const CONTACT_RELOAD_ATTEMPTS_AFTER_ADD = 5;
+const WAIT_BETWEEN_CONTACT_RELOADS_MS = 600;
 
 const buildChannelConversationKey = (channelIndex) => `channel:${channelIndex}`;
 const buildDirectConversationKey = (publicKeyPrefix) => `direct:${publicKeyPrefix.slice(0, 12)}`;
 const hashText = (text) => createHash('sha1').update(text).digest('hex').slice(0, 12);
 const buildPacketCopyKey = (channelIndex, senderTimestamp, packetText) => `${channelIndex}|${senderTimestamp}|${packetText}`;
+
+function shortenTextToByteCount(text, maximumByteCount) {
+  let shortenedText = text;
+  while (Buffer.byteLength(shortenedText, 'utf8') > maximumByteCount) shortenedText = [...shortenedText].slice(0, -1).join('');
+  return shortenedText;
+}
 
 // The session joins the radio link, the settings and the message archive. It holds the state that the user
 // interface shows, and it reports each change as an update that the server sends to the open pages.
@@ -137,6 +148,10 @@ export class MeshSession extends EventEmitter {
     };
   }
 
+  addContactLinkToCompanion(companion) {
+    return { ...companion, contactLink: buildContactLink({ name: companion.name, publicKey: companion.publicKey, nodeType: NODE_TYPE_CLIENT }) };
+  }
+
   findOwnRepeaterPublicKey() {
     const repeaterKeyPrefix = (this.settings.values.ownRepeaterPublicKeyPrefix ?? '').toLowerCase();
     if (!repeaterKeyPrefix) return null;
@@ -153,11 +168,11 @@ export class MeshSession extends EventEmitter {
   listenToRadioLink() {
     this.radioLink.on('connected', ({ companion }) => {
       const isDifferentRadio = this.companion?.publicKey !== companion.publicKey;
-      this.companion = companion;
+      this.companion = this.addContactLinkToCompanion(companion);
       this.isConnected = true;
       this.connectionProblem = null;
       if (!isDifferentRadio) {
-        this.sendUpdate({ type: 'connection-changed', connection: this.buildConnectionState(), companion });
+        this.sendUpdate({ type: 'connection-changed', connection: this.buildConnectionState(), companion: this.companion });
         this.giveOwnRepeaterAndConnectionStateToMonitor();
         return;
       }
@@ -169,8 +184,8 @@ export class MeshSession extends EventEmitter {
       this.sendUpdate({ type: 'snapshot', snapshot: this.buildSnapshot() });
     });
     this.radioLink.on('companion-changed', ({ companion }) => {
-      this.companion = companion;
-      this.sendUpdate({ type: 'connection-changed', connection: this.buildConnectionState(), companion });
+      this.companion = this.addContactLinkToCompanion(companion);
+      this.sendUpdate({ type: 'connection-changed', connection: this.buildConnectionState(), companion: this.companion });
     });
     this.radioLink.on('disconnected', ({ reason }) => {
       this.isConnected = false;
@@ -343,6 +358,37 @@ export class MeshSession extends EventEmitter {
   markDirectMessageAsDelivered(acknowledgementCode) {
     const message = this.messageArchive.listMessagesOldestFirst().reverse().find((candidate) => candidate.isOutgoing && candidate.expectedAcknowledgementCode === acknowledgementCode);
     if (message && message.deliveryState !== DELIVERY_STATE_DELIVERED) this.saveMessageAndSendUpdate({ ...message, deliveryState: DELIVERY_STATE_DELIVERED });
+  }
+
+  // ---- Contacts ----
+
+  // The radio saves an imported advert a moment after it accepts the command, so the contact list is read until it has the contact.
+  async reloadContactsUntilRadioHasContact(publicKey) {
+    for (let attempt = 0; attempt < CONTACT_RELOAD_ATTEMPTS_AFTER_ADD; attempt += 1) {
+      await this.radioLink.reloadContacts();
+      const savedContact = this.contacts.find((candidate) => candidate.publicKey === publicKey);
+      if (savedContact) return savedContact;
+      await new Promise((resolve) => setTimeout(resolve, WAIT_BETWEEN_CONTACT_RELOADS_MS));
+    }
+    throw new Error('The radio did not save the contact');
+  }
+
+  // Adds a person that the radio did not hear. This writes to the radio only; it sends nothing to the mesh.
+  async addContactFromLinkOrPublicKey({ linkOrPublicKeyText, name }) {
+    if (!this.isConnected) throw new Error('The companion radio is not connected');
+    const contact = readContactFromLinkOrPublicKey(linkOrPublicKeyText);
+    if (contact.publicKey === this.companion?.publicKey) throw new Error('This is the key of your own radio');
+    const existingContact = this.contacts.find((candidate) => candidate.publicKey === contact.publicKey);
+    if (existingContact) return { publicKey: existingContact.publicKey, name: existingContact.name, nodeType: existingContact.type, wasAlreadyContact: true };
+    if (contact.source === CONTACT_SOURCE_ADVERT_PACKET) {
+      await this.radioLink.importContactFromAdvertPacket(contact.advertPacketBytes).catch(() => { throw new Error('The radio refused the contact link'); });
+    } else {
+      const contactName = String(name ?? '').trim() || contact.name || contact.publicKey.slice(0, KEY_CHARACTERS_IN_PLACEHOLDER_NAME).toUpperCase();
+      await this.radioLink.addContactWithoutKnownRoute({ publicKeyHex: contact.publicKey, name: shortenTextToByteCount(contactName, CONTACT_NAME_MAXIMUM_BYTES), nodeType: contact.nodeType })
+        .catch(() => { throw new Error('The radio refused the contact. Its contact list can be full.'); });
+    }
+    const savedContact = await this.reloadContactsUntilRadioHasContact(contact.publicKey);
+    return { publicKey: savedContact.publicKey, name: savedContact.name, nodeType: savedContact.type, wasAlreadyContact: false };
   }
 
   findFreeChannelSlotIndex() {

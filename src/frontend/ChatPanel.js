@@ -1,7 +1,7 @@
 import { LitElement, css, html, nothing } from 'lit';
 import { repeat } from 'lit/directives/repeat.js';
 import {
-  mdiAccount, mdiAccountPlusOutline, mdiAlertCircleOutline, mdiArrowDown, mdiCheck, mdiCheckAll, mdiClockOutline, mdiClose, mdiContentCopy,
+  mdiAccount, mdiAccountPlusOutline, mdiAlertCircleOutline, mdiArrowDown, mdiCardAccountDetailsOutline, mdiCheck, mdiCheckAll, mdiClockOutline, mdiClose, mdiContentCopy,
   mdiDiceMultipleOutline, mdiForumOutline, mdiLockOutline, mdiMagnify, mdiPlus, mdiPound, mdiRadioTower, mdiReply, mdiRoutes, mdiSend, renderIcon,
 } from './dashboard-icons.js';
 import { dashboardSharedStyles, followSystemDarkMode } from './dashboard-shared-styles.js';
@@ -11,7 +11,7 @@ import {
 } from './ConversationList.js';
 import { sharedMeshClient } from './MeshClient.js';
 import { NODE_TYPE_CLIENT } from './node-types.js';
-import { HIDE_MESSAGE_ROUTE_EVENT, OPEN_DIRECT_CONVERSATION_EVENT, SELECT_CONVERSATION_EVENT, SHOW_MESSAGE_ROUTE_EVENT } from './dashboard-events.js';
+import { HIDE_MESSAGE_ROUTE_EVENT, OPEN_DIRECT_CONVERSATION_EVENT, OPEN_OWN_CONTACT_EVENT, SELECT_CONVERSATION_EVENT, SHOW_MESSAGE_ROUTE_EVENT } from './dashboard-events.js';
 import { describeHopMatch, listRelayCandidates, resolveHopIdsToRelayNodes } from './message-route-resolver.js';
 import { DEFAULT_NODE_DIRECTORY_URL, sharedNodeDirectory } from './NodeDirectory.js';
 import { buildInitials, calculateNameHue } from './name-avatar.js';
@@ -25,11 +25,15 @@ const MESSAGE_GROUPING_WINDOW_MS = 5 * 60 * 1000;
 const SCROLL_STICK_TO_BOTTOM_DISTANCE_PX = 90;
 const HASHTAG_NAME_PATTERN = /^[a-z0-9][a-z0-9_-]{0,29}$/i;
 const SHARED_SECRET_PATTERN = /^[0-9a-f]{32}$/i;
+const PUBLIC_KEY_PATTERN = /^[0-9a-f]{64}$/i;
+const CONTACT_NAME_MAXIMUM_LENGTH = 31;
+const CONVERSATION_KEY_PREFIX_LENGTH = 12;
 
 const DIALOG_ADD_MENU = 'add-menu';
 const DIALOG_HASHTAG_CHANNEL = 'hashtag-channel';
 const DIALOG_PRIVATE_CHANNEL = 'private-channel';
 const DIALOG_DIRECT_MESSAGE = 'direct-message';
+const DIALOG_ADD_CONTACT = 'add-contact';
 
 const MENTION_PATTERN = /@\[([^\]]+)\]/g;
 
@@ -47,6 +51,8 @@ export class ChatPanel extends LitElement {
     privateChannelName: { state: true },
     privateChannelSecret: { state: true },
     contactSearchText: { state: true },
+    contactLinkOrPublicKeyText: { state: true },
+    newContactName: { state: true },
     hasUnseenMessagesBelow: { state: true },
     replyTarget: { state: true },
     expandedRouteMessageIdentity: { state: true },
@@ -65,6 +71,8 @@ export class ChatPanel extends LitElement {
     this.privateChannelName = '';
     this.privateChannelSecret = '';
     this.contactSearchText = '';
+    this.contactLinkOrPublicKeyText = '';
+    this.newContactName = '';
     this.hasUnseenMessagesBelow = false;
     this.replyTarget = null;
     this.expandedRouteMessageIdentity = null;
@@ -329,6 +337,35 @@ export class ChatPanel extends LitElement {
     });
   }
 
+  // A public key alone gives no name, so the name field shows only for it.
+  hasPublicKeyWithoutNameInContactField() {
+    return PUBLIC_KEY_PATTERN.test(this.contactLinkOrPublicKeyText.replace(/\s+/g, ''));
+  }
+
+  async submitContactFromLinkOrPublicKey(event) {
+    event.preventDefault();
+    this.dialogIsBusy = true;
+    this.dialogError = '';
+    try {
+      const contact = await sharedMeshClient.runCommand('addContactFromLinkOrPublicKey', {
+        linkOrPublicKeyText: this.contactLinkOrPublicKeyText,
+        name: this.hasPublicKeyWithoutNameInContactField() ? this.newContactName : '',
+      });
+      this.contactLinkOrPublicKeyText = '';
+      this.newContactName = '';
+      if (contact.nodeType === NODE_TYPE_CLIENT) this.openDirectConversationWithContact(contact.publicKey.slice(0, CONVERSATION_KEY_PREFIX_LENGTH), contact.name);
+      else this.closeDialog();
+    } catch (error) {
+      this.dialogError = error?.message ?? String(error);
+      this.dialogIsBusy = false;
+    }
+  }
+
+  showOwnContact() {
+    this.closeDialog();
+    window.dispatchEvent(new CustomEvent(OPEN_OWN_CONTACT_EVENT));
+  }
+
   // ---- Rendering ----
 
   render() {
@@ -583,6 +620,21 @@ export class ChatPanel extends LitElement {
     } else if (this.openDialog === DIALOG_DIRECT_MESSAGE) {
       title = 'New direct message';
       body = this.renderDirectMessageContactPicker();
+    } else if (this.openDialog === DIALOG_ADD_CONTACT) {
+      title = 'Add a person';
+      body = html`
+        <form class="dialog__form" @submit=${this.submitContactFromLinkOrPublicKey}>
+          <label class="field"><span class="field__label">Contact link or public key</span>
+            <span class="field__input"><input type="text" class="monospace" autocomplete="off" spellcheck="false" placeholder="meshcore://…" .value=${this.contactLinkOrPublicKeyText} @input=${(event) => { this.contactLinkOrPublicKeyText = event.target.value; }} /></span>
+          </label>
+          ${this.hasPublicKeyWithoutNameInContactField() ? html`
+            <label class="field"><span class="field__label">Name</span>
+              <span class="field__input"><input type="text" autocomplete="off" maxlength=${CONTACT_NAME_MAXIMUM_LENGTH} .value=${this.newContactName} @input=${(event) => { this.newContactName = event.target.value; }} /></span>
+            </label>` : nothing}
+          <p class="dialog__note">The person also needs the contact of your radio. <button type="button" class="link-button" @click=${this.showOwnContact}>Show your contact</button></p>
+          ${this.renderDialogActions('Add person', DIALOG_DIRECT_MESSAGE)}
+        </form>
+      `;
     }
     return html`
       <div class="dialog-backdrop" @click=${(event) => { if (event.target === event.currentTarget) this.closeDialog(); }}>
@@ -595,10 +647,10 @@ export class ChatPanel extends LitElement {
     `;
   }
 
-  renderDialogActions(submitLabel) {
+  renderDialogActions(submitLabel, dialogNameForBackButton = DIALOG_ADD_MENU) {
     return html`
       <div class="dialog__actions">
-        <button type="button" class="text-button" @click=${() => this.showDialog(DIALOG_ADD_MENU)}>Back</button>
+        <button type="button" class="text-button" @click=${() => this.showDialog(dialogNameForBackButton)}>Back</button>
         <button type="submit" class="primary-button" ?disabled=${this.dialogIsBusy}>${this.dialogIsBusy ? 'Saving…' : submitLabel}</button>
       </div>
     `;
@@ -616,11 +668,14 @@ export class ChatPanel extends LitElement {
         ${repeat(clientContacts, (contact) => contact.publicKey, (contact) => html`
           <button class="contact" ?disabled=${this.dialogIsBusy} style="--name-hue:${calculateNameHue(contact.name)}" @click=${() => this.openDirectConversationWithContact(contact.publicKeyPrefix, contact.name)}>
             <span class="avatar">${buildInitials(contact.name)}</span>
-            <span class="contact__text"><span class="contact__name">${contact.name}</span><span class="contact__detail">${contact.isSavedOnCompanion ? 'Saved contact' : 'Heard only · the companion saves it first'} · advert ${formatElapsedTimeSince(contact.lastAdvertMs)}</span></span>
+            <span class="contact__text"><span class="contact__name">${contact.name}</span><span class="contact__detail">${contact.isSavedOnCompanion ? 'Saved contact' : 'Heard only · the companion saves it first'} · ${contact.lastAdvertMs > 0 ? `advert ${formatElapsedTimeSince(contact.lastAdvertMs)}` : 'no advert heard yet'}</span></span>
           </button>
         `)}
       </div>
-      <div class="dialog__actions"><button type="button" class="text-button" @click=${() => this.showDialog(DIALOG_ADD_MENU)}>Back</button></div>
+      <div class="dialog__actions">
+        <button type="button" class="text-button" @click=${() => this.showDialog(DIALOG_ADD_MENU)}>Back</button>
+        <button type="button" class="outline-button" @click=${() => this.showDialog(DIALOG_ADD_CONTACT)}>${renderIcon(mdiCardAccountDetailsOutline, 16)}Add a person by link or key</button>
+      </div>
     `;
   }
 
@@ -1244,6 +1299,21 @@ export class ChatPanel extends LitElement {
         border-radius: 10px;
       }
       .text-button:hover { color: var(--mesh-text); }
+      .outline-button {
+        display: inline-flex;
+        align-items: center;
+        gap: 7px;
+        border: 1px solid var(--mesh-border);
+        border-radius: 12px;
+        padding: 8px 13px;
+        font-size: 13px;
+        font-weight: 600;
+        background: transparent;
+        color: var(--mesh-text);
+        cursor: pointer;
+      }
+      .outline-button:hover { border-color: color-mix(in srgb, var(--mesh-accent) 60%, transparent); }
+      .link-button { border: none; background: transparent; padding: 0; font: inherit; font-weight: 600; color: var(--mesh-accent-text); cursor: pointer; text-decoration: underline; }
       .contact-list {
         display: grid;
         gap: 6px;

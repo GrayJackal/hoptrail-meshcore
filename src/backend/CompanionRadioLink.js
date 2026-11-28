@@ -12,6 +12,10 @@ const CONTACT_REFRESH_DELAY_MS = 1500;
 const COORDINATE_SCALE = 1e6;
 const DIRECT_ROUTE_PATH_LENGTH = 0xff;
 const NO_KNOWN_ROUTE_PATH_LENGTH = -1;
+const NO_KNOWN_ROUTE_PATH_LENGTH_BYTE = 0xff;
+const CONTACT_ROUTE_FIELD_BYTE_COUNT = 64;
+const NO_CONTACT_FLAGS = 0;
+const NO_ADVERT_HEARD_TIMESTAMP = 0;
 const CHANNEL_NAME_MAXIMUM_BYTES = 31;
 const COMMAND_CODE_SET_HOP_ID_SIZE = 61;
 const KILOHERTZ_PER_MEGAHERTZ = 1000;
@@ -309,6 +313,20 @@ export class CompanionRadioLink extends EventEmitter {
   // The radio restarts and the connection closes. The link then connects again by itself.
   restartRadio() {
     return this.runRadioRequest('restart', (connection) => connection.sendCommandReboot()).catch(() => {});
+  }
+
+  // ---- Contacts ----
+
+  // The radio checks the signature of the advert packet, then saves its sender as a contact.
+  importContactFromAdvertPacket(advertPacketBytes) {
+    return this.runCommandThatAnswersOkOrError('import contact', (connection) => connection.sendCommandImportContact(advertPacketBytes));
+  }
+
+  // The radio overwrites a contact that has the same key, also its route. So the caller gives only a key that is not a contact.
+  addContactWithoutKnownRoute({ publicKeyHex, name, nodeType }) {
+    return this.runCommandThatAnswersOkOrError('add contact', (connection) => connection.sendCommandAddUpdateContact(
+      Buffer.from(publicKeyHex, 'hex'), nodeType, NO_CONTACT_FLAGS, NO_KNOWN_ROUTE_PATH_LENGTH_BYTE, Buffer.alloc(CONTACT_ROUTE_FIELD_BYTE_COUNT), name, NO_ADVERT_HEARD_TIMESTAMP, 0, 0,
+    ));
   }
 
   async deleteChannel(channelIndex) {

@@ -19,7 +19,9 @@ const COMMAND_APP_START = 1;
 const COMMAND_SEND_DIRECT_MESSAGE = 2;
 const COMMAND_GET_CONTACTS = 4;
 const COMMAND_GET_DEVICE_TIME = 5;
+const COMMAND_ADD_OR_CHANGE_CONTACT = 9;
 const COMMAND_SYNC_NEXT_MESSAGE = 10;
+const COMMAND_IMPORT_CONTACT = 18;
 const COMMAND_GET_BATTERY_VOLTAGE = 20;
 const COMMAND_DEVICE_QUERY = 22;
 const COMMAND_SEND_LOGIN = 26;
@@ -46,12 +48,22 @@ const PUSH_TELEMETRY_ANSWER = 0x8b;
 const PUSH_BINARY_ANSWER = 0x8c;
 
 const ERROR_CODE_NOT_FOUND = 2;
+const ERROR_CODE_ILLEGAL_ARGUMENT = 6;
 const NODE_TYPE_CLIENT = 1;
 const NODE_TYPE_REPEATER = 2;
 const PUBLIC_KEY_BYTE_COUNT = 32;
 const KEY_PREFIX_IN_PUSH_BYTE_COUNT = 6;
 const COORDINATE_SCALE = 1e6;
 const PATH_LENGTH_DIRECT = 0;
+const CONTACT_ROUTE_FIELD_BYTE_COUNT = 64;
+const CONTACT_NAME_FIELD_BYTE_COUNT = 32;
+const ADVERT_SIGNATURE_BYTE_COUNT = 64;
+const ADVERT_FLAG_HAS_POSITION = 0x10;
+const ADVERT_FLAG_HAS_FEATURE_1 = 0x20;
+const ADVERT_FLAG_HAS_FEATURE_2 = 0x40;
+const ADVERT_FLAG_HAS_NAME = 0x80;
+const ADVERT_NODE_TYPE_MASK = 0x0f;
+const SAVE_DELAY_OF_IMPORTED_CONTACT_MS = 800;
 const BINARY_REQUEST_NEIGHBOUR_LIST = 0x06;
 const LPP_TYPE_TEMPERATURE = 103;
 const LPP_TYPE_HUMIDITY = 104;
@@ -72,7 +84,8 @@ const SIMULATED_RADIO = { name: 'Simulated Radio', publicKey: buildSimulatedPubl
 const SIMULATED_REPEATER = { name: 'Hilltop Repeater', type: NODE_TYPE_REPEATER, publicKey: buildSimulatedPublicKey('hilltop'), latitude: 10.05, longitude: 20.05 };
 const VALLEY_REPEATER = { name: 'Valley Repeater', type: NODE_TYPE_REPEATER, publicKey: buildSimulatedPublicKey('valley'), latitude: 10.2, longitude: 20.1 };
 const RIDGE_REPEATER = { name: 'Ridge Repeater', type: NODE_TYPE_REPEATER, publicKey: buildSimulatedPublicKey('ridge'), latitude: 9.95, longitude: 20.25 };
-const SIMULATED_CONTACTS = [SIMULATED_REPEATER, VALLEY_REPEATER, RIDGE_REPEATER, { name: 'Sam', type: NODE_TYPE_CLIENT, publicKey: buildSimulatedPublicKey('sam'), latitude: 10.01, longitude: 19.98 }];
+// The list lives longer than one connection, so a contact that the app adds stays after a reconnect.
+const contactsOnSimulatedRadio = [SIMULATED_REPEATER, VALLEY_REPEATER, RIDGE_REPEATER, { name: 'Sam', type: NODE_TYPE_CLIENT, publicKey: buildSimulatedPublicKey('sam'), latitude: 10.01, longitude: 19.98 }];
 const SIMULATED_NEIGHBOURS = [
   { publicKey: VALLEY_REPEATER.publicKey, heardSecondsAgo: 120, snrDb: 8.5 },
   { publicKey: RIDGE_REPEATER.publicKey, heardSecondsAgo: 5400, snrDb: -6 },
@@ -86,6 +99,7 @@ const writeInt16 = (value) => { const bytes = Buffer.alloc(2); bytes.writeInt16L
 const writeInt16BigEndian = (value) => { const bytes = Buffer.alloc(2); bytes.writeInt16BE(value); return bytes; };
 const writeTextInFixedField = (text, byteCount) => { const bytes = Buffer.alloc(byteCount); bytes.write(text, 'utf8'); return bytes; };
 const readCurrentTimeSeconds = () => Math.floor(Date.now() / 1000);
+const readTextFromFixedField = (bytes) => { const textEnd = bytes.indexOf(0); return bytes.subarray(0, textEnd < 0 ? bytes.length : textEnd).toString('utf8'); };
 
 class SimulatedCompanionRadio {
   constructor({ socket, repeaterForgetsLoginAfterSeconds, repeaterIsOutOfRange }) {
@@ -135,6 +149,8 @@ class SimulatedCompanionRadio {
       case COMMAND_GET_DEVICE_TIME: this.sendFrameToApp(ANSWER_CURRENT_TIME, writeUInt32(readCurrentTimeSeconds())); break;
       case COMMAND_GET_BATTERY_VOLTAGE: this.sendFrameToApp(ANSWER_BATTERY_VOLTAGE, writeUInt16(4010)); break;
       case COMMAND_SEND_DIRECT_MESSAGE: this.sendSentAnswer(); break;
+      case COMMAND_ADD_OR_CHANGE_CONTACT: this.addOrChangeContact(commandFrame); break;
+      case COMMAND_IMPORT_CONTACT: this.importContactFromAdvertPacket(commandFrame.subarray(1)); break;
       case COMMAND_SEND_LOGIN: this.answerLogin(commandFrame); break;
       case COMMAND_SEND_STATUS_REQUEST: this.answerStatusRequest(commandFrame.subarray(1, 1 + PUBLIC_KEY_BYTE_COUNT)); break;
       case COMMAND_SEND_TELEMETRY_REQUEST: this.answerTelemetryRequest(commandFrame.subarray(4, 4 + PUBLIC_KEY_BYTE_COUNT)); break;
@@ -152,15 +168,77 @@ class SimulatedCompanionRadio {
   }
 
   sendContacts() {
-    const lastAdvertSeconds = readCurrentTimeSeconds() - 600;
-    this.sendFrameToApp(ANSWER_CONTACTS_START, writeUInt32(SIMULATED_CONTACTS.length));
-    for (const contact of SIMULATED_CONTACTS) {
+    const recentAdvertSeconds = readCurrentTimeSeconds() - 600;
+    this.sendFrameToApp(ANSWER_CONTACTS_START, writeUInt32(contactsOnSimulatedRadio.length));
+    for (const contact of contactsOnSimulatedRadio) {
+      const lastAdvertSeconds = contact.lastAdvertSeconds ?? recentAdvertSeconds;
       this.sendFrameToApp(
-        ANSWER_CONTACT, contact.publicKey, contact.type, 0, PATH_LENGTH_DIRECT, Buffer.alloc(64), writeTextInFixedField(contact.name, 32), writeUInt32(lastAdvertSeconds),
+        ANSWER_CONTACT, contact.publicKey, contact.type, 0, contact.routeLengthByte ?? PATH_LENGTH_DIRECT, Buffer.alloc(CONTACT_ROUTE_FIELD_BYTE_COUNT), writeTextInFixedField(contact.name, CONTACT_NAME_FIELD_BYTE_COUNT), writeUInt32(lastAdvertSeconds),
         writeInt32(Math.round(contact.latitude * COORDINATE_SCALE)), writeInt32(Math.round(contact.longitude * COORDINATE_SCALE)), writeUInt32(lastAdvertSeconds),
       );
     }
-    this.sendFrameToApp(ANSWER_END_OF_CONTACTS, writeUInt32(lastAdvertSeconds));
+    this.sendFrameToApp(ANSWER_END_OF_CONTACTS, writeUInt32(recentAdvertSeconds));
+  }
+
+  saveContactOnSimulatedRadio(contact) {
+    const existingContactIndex = contactsOnSimulatedRadio.findIndex((candidate) => candidate.publicKey.equals(contact.publicKey));
+    if (existingContactIndex < 0) contactsOnSimulatedRadio.push(contact);
+    else contactsOnSimulatedRadio[existingContactIndex] = contact;
+    console.log(`The simulated radio saved the contact "${contact.name}" (${contact.publicKey.toString('hex').slice(0, 12)}).`);
+  }
+
+  addOrChangeContact(commandFrame) {
+    const routeLengthOffset = 1 + PUBLIC_KEY_BYTE_COUNT + 2;
+    const nameOffset = routeLengthOffset + 1 + CONTACT_ROUTE_FIELD_BYTE_COUNT;
+    const lastAdvertOffset = nameOffset + CONTACT_NAME_FIELD_BYTE_COUNT;
+    if (commandFrame.length < lastAdvertOffset + 4) {
+      this.sendFrameToApp(ANSWER_ERROR, ERROR_CODE_ILLEGAL_ARGUMENT);
+      return;
+    }
+    const hasPosition = commandFrame.length >= lastAdvertOffset + 12;
+    this.saveContactOnSimulatedRadio({
+      publicKey: Buffer.from(commandFrame.subarray(1, 1 + PUBLIC_KEY_BYTE_COUNT)),
+      type: commandFrame[1 + PUBLIC_KEY_BYTE_COUNT],
+      routeLengthByte: commandFrame[routeLengthOffset],
+      name: readTextFromFixedField(commandFrame.subarray(nameOffset, lastAdvertOffset)),
+      lastAdvertSeconds: commandFrame.readUInt32LE(lastAdvertOffset),
+      latitude: hasPosition ? commandFrame.readInt32LE(lastAdvertOffset + 4) / COORDINATE_SCALE : 0,
+      longitude: hasPosition ? commandFrame.readInt32LE(lastAdvertOffset + 8) / COORDINATE_SCALE : 0,
+    });
+    this.sendFrameToApp(ANSWER_OK);
+  }
+
+  // A real radio checks the signature of the advert. This simulation does not. It saves the contact after a delay, as a real radio does.
+  importContactFromAdvertPacket(advertPacketBytes) {
+    const routeByteCount = ((advertPacketBytes[1] >> 6) + 1) * (advertPacketBytes[1] & 63);
+    const payload = advertPacketBytes.subarray(2 + routeByteCount);
+    const flagsOffset = PUBLIC_KEY_BYTE_COUNT + 4 + ADVERT_SIGNATURE_BYTE_COUNT;
+    if (payload.length <= flagsOffset) {
+      this.sendFrameToApp(ANSWER_ERROR, ERROR_CODE_ILLEGAL_ARGUMENT);
+      return;
+    }
+    const flags = payload[flagsOffset];
+    let readOffset = flagsOffset + 1;
+    let latitude = 0;
+    let longitude = 0;
+    if (flags & ADVERT_FLAG_HAS_POSITION) {
+      latitude = payload.readInt32LE(readOffset) / COORDINATE_SCALE;
+      longitude = payload.readInt32LE(readOffset + 4) / COORDINATE_SCALE;
+      readOffset += 8;
+    }
+    if (flags & ADVERT_FLAG_HAS_FEATURE_1) readOffset += 2;
+    if (flags & ADVERT_FLAG_HAS_FEATURE_2) readOffset += 2;
+    const contact = {
+      publicKey: Buffer.from(payload.subarray(0, PUBLIC_KEY_BYTE_COUNT)),
+      type: flags & ADVERT_NODE_TYPE_MASK,
+      routeLengthByte: 0xff,
+      name: flags & ADVERT_FLAG_HAS_NAME ? payload.subarray(readOffset).toString('utf8') : '',
+      lastAdvertSeconds: payload.readUInt32LE(PUBLIC_KEY_BYTE_COUNT),
+      latitude,
+      longitude,
+    };
+    this.sendFrameToApp(ANSWER_OK);
+    setTimeout(() => this.saveContactOnSimulatedRadio(contact), SAVE_DELAY_OF_IMPORTED_CONTACT_MS);
   }
 
   sendChannel(channelIndex) {
@@ -181,7 +259,7 @@ class SimulatedCompanionRadio {
 
   // The radio refuses a request to a node that is not a contact. Only the simulated repeater answers a request.
   sendSentAnswerWhenTargetIsSimulatedRepeater(targetPublicKey) {
-    if (!SIMULATED_CONTACTS.some((contact) => contact.publicKey.equals(targetPublicKey))) {
+    if (!contactsOnSimulatedRadio.some((contact) => contact.publicKey.equals(targetPublicKey))) {
       this.sendFrameToApp(ANSWER_ERROR, ERROR_CODE_NOT_FOUND);
       return null;
     }

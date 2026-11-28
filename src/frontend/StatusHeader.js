@@ -1,9 +1,9 @@
 import { LitElement, css, html, nothing } from 'lit';
 import {
-  mdiAccessPoint, mdiAccountGroupOutline, mdiAntenna, mdiArrowLeft, mdiBattery, mdiBatteryLow, mdiBatteryMedium, mdiBroadcast, mdiBullhornOutline, mdiChevronRight, mdiCogOutline,
+  mdiAccessPoint, mdiAccountGroupOutline, mdiAntenna, mdiArrowLeft, mdiBattery, mdiBatteryLow, mdiBatteryMedium, mdiBroadcast, mdiBullhornOutline, mdiCardAccountDetailsOutline, mdiChevronRight, mdiCogOutline,
   mdiKeyVariant, mdiPound, mdiRadioHandheld, mdiRadioTower, mdiSineWave, mdiThermometer, mdiTimerOutline, mdiWaveform, renderIcon,
 } from './dashboard-icons.js';
-import { OPEN_RADIO_CHOOSER_EVENT, OPEN_REPEATER_MONITOR_EVENT, OPEN_SETTINGS_EVENT } from './dashboard-events.js';
+import { OPEN_OWN_CONTACT_EVENT, OPEN_RADIO_CHOOSER_EVENT, OPEN_REPEATER_MONITOR_EVENT, OPEN_SETTINGS_EVENT } from './dashboard-events.js';
 import { dashboardSharedStyles, followSystemDarkMode } from './dashboard-shared-styles.js';
 import { sharedMeshClient } from './MeshClient.js';
 import { MessageRouteIndex } from './MessageRouteIndex.js';
@@ -78,6 +78,10 @@ export class StatusHeader extends LitElement {
     window.dispatchEvent(new CustomEvent(OPEN_REPEATER_MONITOR_EVENT));
   }
 
+  openOwnContact() {
+    window.dispatchEvent(new CustomEvent(OPEN_OWN_CONTACT_EVENT));
+  }
+
   async sendAdvertToMesh(shouldRelayThroughRepeaters) {
     this.showsAdvertMenu = false;
     this.isSendingAdvert = true;
@@ -145,6 +149,7 @@ export class StatusHeader extends LitElement {
             ${companion ? html`<span class="chip">${renderIcon(mdiAccessPoint, 13)}${companion.transmitPowerDbm} dBm</span>` : nothing}
             <span class="chip">${renderIcon(mdiAccountGroupOutline, 13)}${sharedMeshClient.contactNodes.length} contacts · ${repeaterCount} repeaters</span>
             <span class="chip">${renderIcon(mdiPound, 13)}${sharedMeshClient.channels.length} channels</span>
+            ${companion ? html`<button class="chip chip--button" title="Show the key and the contact link of this radio" @click=${this.openOwnContact}>${renderIcon(mdiCardAccountDetailsOutline, 13)}Your contact</button>` : nothing}
             ${!connection.isConnected && connection.problem ? html`<span class="chip chip--problem">${connection.problem}</span>` : nothing}
           </div>
         </section>

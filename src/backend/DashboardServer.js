@@ -17,7 +17,7 @@ const CONTENT_TYPES = {
   '.ico': 'image/x-icon',
 };
 const COMMAND_METHOD_NAMES = new Set([
-  'sendChannelMessage', 'sendDirectMessage', 'addHashtagChannel', 'addPrivateChannel', 'removeChannel', 'listSerialPorts', 'saveSettingChanges',
+  'sendChannelMessage', 'sendDirectMessage', 'addContactFromLinkOrPublicKey', 'addHashtagChannel', 'addPrivateChannel', 'removeChannel', 'listSerialPorts', 'saveSettingChanges',
   'inspectRadioForSetup', 'listUf2BootloaderDrives', 'listRadioPresets', 'installFirmware', 'applyRadioSetup', 'sendAdvertToMesh',
   'logInToOwnRepeater', 'logOutOfOwnRepeater', 'readOwnRepeaterStatusNow',
 ]);
