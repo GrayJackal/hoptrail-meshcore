@@ -28,6 +28,7 @@ const SHARED_SECRET_PATTERN = /^[0-9a-f]{32}$/i;
 const PUBLIC_KEY_PATTERN = /^[0-9a-f]{64}$/i;
 const CONTACT_NAME_MAXIMUM_LENGTH = 31;
 const CONVERSATION_KEY_PREFIX_LENGTH = 12;
+const SHOWN_CONTACT_KEY_LENGTH = 8;
 
 const DIALOG_ADD_MENU = 'add-menu';
 const DIALOG_HASHTAG_CHANNEL = 'hashtag-channel';
@@ -668,7 +669,7 @@ export class ChatPanel extends LitElement {
         ${repeat(clientContacts, (contact) => contact.publicKey, (contact) => html`
           <button class="contact" ?disabled=${this.dialogIsBusy} style="--name-hue:${calculateNameHue(contact.name)}" @click=${() => this.openDirectConversationWithContact(contact.publicKeyPrefix, contact.name)}>
             <span class="avatar">${buildInitials(contact.name)}</span>
-            <span class="contact__text"><span class="contact__name">${contact.name}</span><span class="contact__detail">${contact.isSavedOnCompanion ? 'Saved contact' : 'Heard only · the companion saves it first'} · ${contact.lastAdvertMs > 0 ? `advert ${formatElapsedTimeSince(contact.lastAdvertMs)}` : 'no advert heard yet'}</span></span>
+            <span class="contact__text"><span class="contact__name">${contact.name}</span><span class="contact__detail">Key ${contact.publicKey.slice(0, SHOWN_CONTACT_KEY_LENGTH)} · ${contact.isSavedOnCompanion ? 'Saved contact' : 'Heard only · the companion saves it first'} · ${contact.lastAdvertMs > 0 ? `advert ${formatElapsedTimeSince(contact.lastAdvertMs)}` : 'no advert heard yet'}</span></span>
           </button>
         `)}
       </div>
