@@ -2,8 +2,8 @@ import { LitElement, css, html, nothing, unsafeCSS } from 'lit';
 import * as Leaflet from 'leaflet';
 import leafletStyles from 'leaflet/dist/leaflet.css';
 import {
-  buildIconSvgMarkup, mdiAccount, mdiClose, mdiCrosshairsGps, mdiHomeVariant, mdiLayersOutline, mdiMessageTextOutline, mdiMinus, mdiPlus,
-  mdiAccountMultipleOutline, mdiMapMarkerOutline, mdiRadioTower, mdiServerNetwork, mdiThermometer, renderIcon,
+  buildIconSvgMarkup, mdiAccessPointNetwork, mdiAccount, mdiClose, mdiCrosshairsGps, mdiHomeVariant, mdiLayersOutline, mdiMessageTextOutline, mdiMinus, mdiPlay, mdiPlus,
+  mdiAccountMultipleOutline, mdiMapMarkerOutline, mdiRadar, mdiRadioTower, mdiServerNetwork, mdiThermometer, renderIcon,
 } from './dashboard-icons.js';
 import { OPEN_SETTINGS_EVENT } from './dashboard-events.js';
 import { dashboardSharedStyles, followSystemDarkMode } from './dashboard-shared-styles.js';
@@ -17,7 +17,8 @@ import {
   NODE_TYPE_CLIENT, NODE_TYPE_LABELS, NODE_TYPE_ROOM_SERVER, NODE_TYPE_SENSOR,
 } from './node-types.js';
 import { DEFAULT_NODE_DIRECTORY_URL, sharedNodeDirectory } from './NodeDirectory.js';
-import { SIGNAL_QUALITY_LEVELS, UNKNOWN_SIGNAL_QUALITY, formatSnr } from './signal-strength-scale.js';
+import { calculateReturnedPercentageOfReachResult, describeReachResultInLines, findReachResultForNeighbour, findRunningReachTestForNeighbour } from './repeater-reach-format.js';
+import { SIGNAL_QUALITY_LEVELS, UNKNOWN_SIGNAL_QUALITY, calculateSignalHealthPercentage, findHealthColor, formatSnr } from './signal-strength-scale.js';
 import { buildInitials, calculateNameHue } from './name-avatar.js';
 import { sharedMeshClient } from './MeshClient.js';
 import { MessageRouteIndex } from './MessageRouteIndex.js';
@@ -66,6 +67,9 @@ const LABEL_SCALE_AT_SMALL_ZOOM = 0.8;
 const SMALL_ZOOM_LEVEL = 8.5;
 const FULL_MARKER_SIZE_ZOOM_LEVEL = 12;
 const NEIGHBOUR_CURRENTLY_HEARD_AGE_MS = 24 * 60 * 60 * 1000;
+const RANGE_SEARCH_RESULT_LIFETIME_ON_MAP_MS = 6 * 60 * 60 * 1000;
+const KEY_PREFIX_LENGTH_IN_COMMAND = 12;
+const KEY_CHARACTERS_IN_PLACEHOLDER_NAME = 6;
 
 const ROLE_LABELS = {
   [NODE_ROLE_COMPANION]: 'Your companion',
@@ -108,6 +112,9 @@ export class MeshMapPanel extends LitElement {
     shownMessageRoute: { state: true },
     showsNetworkDirectory: { state: true },
     showsRelayedSenderPanel: { state: true },
+    showsRepeaterReachPanel: { state: true },
+    showsRadioRangePanel: { state: true },
+    panelErrorText: { state: true },
     directoryNodeCount: { state: true },
   };
 
@@ -138,6 +145,9 @@ export class MeshMapPanel extends LitElement {
     this.showRequestedMessageRoute = (event) => this.showMessageRouteOnMap(event.detail);
     this.hideRequestedMessageRoute = () => this.hideMessageRouteOnMap();
     this.showsRelayedSenderPanel = null;
+    this.showsRepeaterReachPanel = false;
+    this.showsRadioRangePanel = false;
+    this.panelErrorText = '';
   }
 
   connectedCallback() {
@@ -217,7 +227,15 @@ export class MeshMapPanel extends LitElement {
       sendersHeardThroughOwnRepeater: ownRepeaterPublicKey ? this.messageRouteIndex.listSendersHeardThroughNode(ownRepeaterPublicKey) : [],
       relaysHeardDirectlyByOwnRepeater: ownRepeaterPublicKey ? this.messageRouteIndex.listRelaysHeardDirectlyByNode(ownRepeaterPublicKey) : [],
       relaysHeardDirectlyByCompanion: this.messageRouteIndex.listRelaysHeardDirectlyByCompanion(),
+      nodesInDirectRangeOfRadio: this.listNodesOfRecentRangeSearch(),
     });
+  }
+
+  // The radio can move, so an old search result does not draw links on the map.
+  listNodesOfRecentRangeSearch() {
+    const resultOfLastSearch = sharedMeshClient.radioRangeSearch?.resultOfLastSearch;
+    if (!resultOfLastSearch || Date.now() - resultOfLastSearch.searchedAtMs > RANGE_SEARCH_RESULT_LIFETIME_ON_MAP_MS) return [];
+    return resultOfLastSearch.nodes.map((nodeInRange) => ({ ...nodeInRange, answeredAtMs: resultOfLastSearch.searchedAtMs }));
   }
 
   // ---- Leaflet map ----
@@ -333,6 +351,7 @@ export class MeshMapPanel extends LitElement {
     else if (link.kind === LINK_KIND_SEEN_IN_ROUTES) details.push('Seen in message routes, signal not reported');
     else if (link.kind === LINK_KIND_RELAYED_CLIENT) details.push('Adverts arrive through your repeater');
     else details.push(UNKNOWN_SIGNAL_QUALITY.label);
+    if (Number.isFinite(link.snrOfRadioAtNodeDb)) details.push(`hears your radio at ${formatSnr(link.snrOfRadioAtNodeDb)}`);
     if (Number.isFinite(link.packetCount)) details.push(`${link.packetCount} ${link.packetCount === 1 ? 'packet' : 'packets'} relayed`);
     if (Number.isFinite(link.distanceKm)) details.push(formatDistance(link.distanceKm));
     if (Number.isFinite(link.lastHeardMs)) details.push(`heard ${formatElapsedTimeSince(link.lastHeardMs)}`);
@@ -524,8 +543,8 @@ export class MeshMapPanel extends LitElement {
     const mapSize = this.leafletMap.getSize();
     const horizontalPadding = Math.min(70, mapSize.x * 0.1);
     const verticalPadding = Math.min(80, mapSize.y * 0.14);
-    // The left column covers a part of the map when the list of relayed senders is open.
-    return { left: this.showsRelayedSenderPanel ? LEFT_COLUMN_WIDTH_PX + horizontalPadding * 0.6 : horizontalPadding, right: horizontalPadding, vertical: verticalPadding, mapSize };
+    // The left column covers a part of the map when a list is open.
+    return { left: this.isListOpenInLeftColumn() ? LEFT_COLUMN_WIDTH_PX + horizontalPadding * 0.6 : horizontalPadding, right: horizontalPadding, vertical: verticalPadding, mapSize };
   }
 
   // The map stays where it is when the route is in view and large enough to read.
@@ -581,8 +600,8 @@ export class MeshMapPanel extends LitElement {
     const bounds = Leaflet.latLngBounds(nodesToFit.map((node) => [node.latitude, node.longitude]));
     const horizontalPadding = Math.min(70, mapSize.x * 0.1);
     const verticalPadding = Math.min(80, mapSize.y * 0.14);
-    // The left column covers a part of the map when the list of relayed senders is open.
-    const leftPadding = this.showsRelayedSenderPanel ? LEFT_COLUMN_WIDTH_PX + horizontalPadding * 0.6 : horizontalPadding;
+    // The left column covers a part of the map when a list is open.
+    const leftPadding = this.isListOpenInLeftColumn() ? LEFT_COLUMN_WIDTH_PX + horizontalPadding * 0.6 : horizontalPadding;
     this.leafletMap.flyToBounds(bounds, { paddingTopLeft: [leftPadding, verticalPadding], paddingBottomRight: [horizontalPadding, verticalPadding], maxZoom: 13, duration: 0.9 });
   }
 
@@ -675,9 +694,58 @@ export class MeshMapPanel extends LitElement {
     this.showsNetworkDirectory = !this.showsNetworkDirectory;
   }
 
-  toggleRelayedSenderPanel() {
-    this.showsRelayedSenderPanel = !this.showsRelayedSenderPanel;
+  isListOpenInLeftColumn() {
+    return Boolean(this.showsRelayedSenderPanel) || this.showsRepeaterReachPanel || this.showsRadioRangePanel;
+  }
+
+  // The left column has room for one list.
+  showOnlyListInLeftColumn({ relayedSenders = false, repeaterReach = false, radioRange = false }) {
+    this.showsRelayedSenderPanel = relayedSenders;
+    this.showsRepeaterReachPanel = repeaterReach;
+    this.showsRadioRangePanel = radioRange;
+    this.panelErrorText = '';
     if (!this.userHasMovedMap) this.fitMapToLinkedNodes();
+  }
+
+  toggleRelayedSenderPanel() {
+    this.showOnlyListInLeftColumn({ relayedSenders: !this.showsRelayedSenderPanel });
+  }
+
+  toggleRepeaterReachPanel() {
+    this.showOnlyListInLeftColumn({ repeaterReach: !this.showsRepeaterReachPanel });
+  }
+
+  toggleRadioRangePanel() {
+    this.showOnlyListInLeftColumn({ radioRange: !this.showsRadioRangePanel });
+  }
+
+  listNeighboursOfOwnRepeater() {
+    const model = this.networkModel;
+    if (!model?.ownRepeaterNode) return [];
+    return model.links
+      .filter((link) => (link.kind === LINK_KIND_REPEATER_NEIGHBOUR || link.kind === LINK_KIND_SEEN_IN_ROUTES) && link.toNodeId === model.ownRepeaterNode.id)
+      .map((link) => ({ node: model.nodesById.get(link.fromNodeId), link }))
+      .filter((neighbour) => neighbour.node);
+  }
+
+  async runMeasurementCommand(commandName, parameters = {}) {
+    this.panelErrorText = '';
+    try {
+      await sharedMeshClient.runCommand(commandName, parameters);
+    } catch (error) {
+      this.panelErrorText = error?.message ?? String(error);
+    }
+  }
+
+  startReachTestToNeighbour(neighbourNode) {
+    this.runMeasurementCommand('testReachOfOwnRepeaterToNeighbour', { neighbourPublicKeyPrefix: neighbourNode.publicKey.slice(0, KEY_PREFIX_LENGTH_IN_COMMAND) });
+  }
+
+  showNodeOnMap(node) {
+    this.selectNode(node.id);
+    if (!hasValidPosition(node)) return;
+    this.userHasMovedMap = true;
+    this.leafletMap?.flyTo([node.latitude, node.longitude], Math.max(this.leafletMap.getZoom(), SINGLE_NODE_ZOOM_LEVEL), { duration: 0.7 });
   }
 
   showRelayedSenderOnMap(relayedSender) {
@@ -710,6 +778,8 @@ export class MeshMapPanel extends LitElement {
             <span class="map-title__counts">${neighbourLinkCount} repeater ${neighbourLinkCount === 1 ? 'link' : 'links'} · ${heardNodeCount} ${heardNodeCount === 1 ? 'node' : 'nodes'} heard</span>
           </div>
           ${this.showsRelayedSenderPanel ? this.renderRelayedSenderPanel(relayedSenders) : nothing}
+          ${this.showsRepeaterReachPanel ? this.renderRepeaterReachPanel() : nothing}
+          ${this.showsRadioRangePanel ? this.renderRadioRangePanel() : nothing}
           <div class="left-column__spacer"></div>
           ${this.renderLegend()}
         </div>
@@ -718,6 +788,8 @@ export class MeshMapPanel extends LitElement {
           <button class="icon-button" title="Zoom out" @click=${() => this.leafletMap?.zoomOut()}>${renderIcon(mdiMinus)}</button>
           <button class="icon-button" title="Fit the map to your links" @click=${this.recenterMapOnNetwork}>${renderIcon(mdiCrosshairsGps)}</button>
           <button class="icon-button" title="Show all known nodes in the region" aria-pressed=${this.showsNetworkDirectory ? 'true' : 'false'} @click=${this.toggleNetworkDirectory}>${renderIcon(mdiLayersOutline)}</button>
+          <button class="icon-button" title="Find the repeaters that hear your radio" aria-pressed=${this.showsRadioRangePanel ? 'true' : 'false'} @click=${this.toggleRadioRangePanel}>${renderIcon(mdiRadar)}</button>
+          <button class="icon-button" title="Test how well your repeater reaches its neighbours" aria-pressed=${this.showsRepeaterReachPanel ? 'true' : 'false'} @click=${this.toggleRepeaterReachPanel}>${renderIcon(mdiAccessPointNetwork)}</button>
           <button class="icon-button icon-button--with-badge" title="Show who was heard through your repeater" aria-pressed=${this.showsRelayedSenderPanel ? 'true' : 'false'} @click=${this.toggleRelayedSenderPanel}>
             ${renderIcon(mdiAccountMultipleOutline)}${relayedSenders.length > 0 ? html`<span class="icon-button__badge">${relayedSenders.length > 99 ? '99+' : relayedSenders.length}</span>` : nothing}
           </button>
@@ -755,6 +827,94 @@ export class MeshMapPanel extends LitElement {
         </span>
         ${relayedSender.nodeId ? html`<span class="relayed-sender__pin">${renderIcon(mdiMapMarkerOutline, 16)}</span>` : nothing}
       </button>
+    `;
+  }
+
+  renderRepeaterReachPanel() {
+    const neighbours = this.listNeighboursOfOwnRepeater();
+    const ownRepeaterNode = this.networkModel?.ownRepeaterNode;
+    const reachTest = sharedMeshClient.repeaterReachTest;
+    const monitor = sharedMeshClient.repeaterMonitor?.repeaterPublicKey === ownRepeaterNode?.publicKey ? sharedMeshClient.repeaterMonitor : null;
+    const canSearchForNeighbours = Boolean(monitor?.hasLogin) && monitor.hasAdminRights !== false;
+    const searchTitle = monitor?.isSearchingForNeighbours ? 'Your repeater looks for its neighbours' : monitor?.neighbourSearchProblem ? `The search failed: ${monitor.neighbourSearchProblem}` : 'Ask your repeater to find its neighbours';
+    const hintText = !ownRepeaterNode ? 'Choose your repeater in the settings.' : neighbours.length === 0 ? 'No neighbour is known yet.' : `A test sends ${reachTest?.traceCountPerTest ?? 3} packets through your repeater.`;
+    return html`
+      <div class="measurement-panel">
+        <div class="measurement-panel__heading">
+          <span>Reach of your repeater</span>
+          ${canSearchForNeighbours ? html`<button class="measurement-panel__action${monitor.isSearchingForNeighbours ? ' measurement-panel__action--busy' : ''}${monitor.neighbourSearchProblem ? ' measurement-panel__action--failed' : ''}" ?disabled=${monitor.isSearchingForNeighbours || !sharedMeshClient.connection.isConnected}
+            title=${searchTitle} @click=${() => this.runMeasurementCommand('searchForNeighboursOfOwnRepeater')}>${renderIcon(mdiRadar, 15)}</button>` : nothing}
+        </div>
+        <p class="measurement-panel__hint">${hintText}</p>
+        ${this.panelErrorText ? html`<p class="measurement-panel__hint measurement-panel__hint--error">${this.panelErrorText}</p>` : nothing}
+        <div class="measurement-panel__list">
+          ${neighbours.map((neighbour) => this.renderRepeaterReachRow(neighbour, ownRepeaterNode, reachTest))}
+        </div>
+      </div>
+    `;
+  }
+
+  renderRepeaterReachRow({ node, link }, ownRepeaterNode, reachTest) {
+    const reachResult = findReachResultForNeighbour(reachTest, ownRepeaterNode.publicKey, node.publicKey);
+    const runningTest = findRunningReachTestForNeighbour(reachTest, ownRepeaterNode.publicKey, node.publicKey);
+    const returnedPercentage = calculateReturnedPercentageOfReachResult(reachResult);
+    const lines = describeReachResultInLines({
+      reachResult, runningTest, traceCountPerTest: reachTest?.traceCountPerTest, spreadingFactor: sharedMeshClient.companion?.spreadingFactor,
+      textWithoutResult: Number.isFinite(link.snr) ? `Your repeater hears it at ${formatSnr(link.snr)}` : 'Seen relaying to your repeater',
+    });
+    return html`
+      <div class="measurement-row" style="--measurement-color:${findHealthColor(returnedPercentage)}">
+        <button class="measurement-row__main" title="Show on the map" @click=${() => this.showNodeOnMap(node)}>
+          <span class="measurement-row__score">${Number.isFinite(returnedPercentage) ? html`${returnedPercentage}<small>%</small>` : '?'}</span>
+          <span class="measurement-row__text">
+            <span class="measurement-row__name">${node.name}</span>
+            ${lines.map((line) => html`<span class="measurement-row__detail">${line}</span>`)}
+          </span>
+        </button>
+        <button class="measurement-row__action${runningTest ? ' measurement-row__action--running' : ''}" title="Test the reach to ${node.name}" ?disabled=${Boolean(reachTest?.runningTest) || !sharedMeshClient.connection.isConnected}
+          @click=${() => this.startReachTestToNeighbour(node)}>${renderIcon(runningTest ? mdiAccessPointNetwork : mdiPlay, 15)}</button>
+      </div>
+    `;
+  }
+
+  renderRadioRangePanel() {
+    const rangeSearch = sharedMeshClient.radioRangeSearch;
+    const resultOfLastSearch = rangeSearch?.resultOfLastSearch;
+    const hintText = rangeSearch?.isSearching ? 'Listening for answers…'
+      : resultOfLastSearch ? `${resultOfLastSearch.nodes.length} answered · ${formatElapsedTimeSince(resultOfLastSearch.searchedAtMs)}`
+        : 'A search sends two small packets to the nodes in range.';
+    return html`
+      <div class="measurement-panel">
+        <div class="measurement-panel__heading">
+          <span>In range of your radio</span>
+          <button class="measurement-panel__action${rangeSearch?.isSearching ? ' measurement-panel__action--busy' : ''}" ?disabled=${Boolean(rangeSearch?.isSearching) || !sharedMeshClient.connection.isConnected}
+            title="Find the repeaters that hear your radio" @click=${() => this.runMeasurementCommand('searchForNodesInDirectRangeOfRadio')}>${renderIcon(mdiRadar, 15)}</button>
+        </div>
+        <p class="measurement-panel__hint">${hintText}</p>
+        ${rangeSearch?.problem || this.panelErrorText ? html`<p class="measurement-panel__hint measurement-panel__hint--error">${rangeSearch?.problem || this.panelErrorText}</p>` : nothing}
+        <div class="measurement-panel__list">
+          ${(resultOfLastSearch?.nodes ?? []).map((nodeInRange) => this.renderRadioRangeRow(nodeInRange))}
+        </div>
+      </div>
+    `;
+  }
+
+  // The percentage is the signal margin of the radio at the node. It tells how well the node hears the radio.
+  renderRadioRangeRow(nodeInRange) {
+    const node = this.networkModel?.nodes.find((candidate) => candidate.publicKey === nodeInRange.publicKey) ?? null;
+    const name = node?.name ?? this.nodeDirectory.findNodeByPublicKeyPrefix(nodeInRange.publicKey)?.name ?? nodeInRange.publicKey.slice(0, KEY_CHARACTERS_IN_PLACEHOLDER_NAME).toUpperCase();
+    const heardPercentage = calculateSignalHealthPercentage(nodeInRange.snrOfRadioAtNodeDb, sharedMeshClient.companion?.spreadingFactor);
+    return html`
+      <div class="measurement-row" style="--measurement-color:${findHealthColor(heardPercentage)}">
+        <button class="measurement-row__main" ?disabled=${!node} title=${node && hasValidPosition(node) ? 'Show on the map' : 'No position is known for this node'} @click=${() => this.showNodeOnMap(node)}>
+          <span class="measurement-row__score">${Number.isFinite(heardPercentage) ? html`${heardPercentage}<small>%</small>` : '?'}</span>
+          <span class="measurement-row__text">
+            <span class="measurement-row__name">${name}</span>
+            <span class="measurement-row__detail">Hears you at ${formatSnr(nodeInRange.snrOfRadioAtNodeDb)}</span>
+            <span class="measurement-row__detail">You hear it at ${formatSnr(nodeInRange.snrOfNodeAtRadioDb)}</span>
+          </span>
+        </button>
+      </div>
     `;
   }
 
@@ -803,6 +963,10 @@ export class MeshMapPanel extends LitElement {
     if (Number.isFinite(distanceKm)) facts.push(['Distance from home', formatDistance(distanceKm)]);
     if (Number.isFinite(node.snrAtOwnRepeater)) facts.push(['SNR at your repeater', formatSnr(node.snrAtOwnRepeater)]);
     if (Number.isFinite(node.lastHeardByOwnRepeaterMs)) facts.push(['Heard by your repeater', formatElapsedTimeSince(node.lastHeardByOwnRepeaterMs)]);
+    const reachResult = findReachResultForNeighbour(sharedMeshClient.repeaterReachTest, this.networkModel?.ownRepeaterNode?.publicKey, node.publicKey);
+    if (Number.isFinite(reachResult?.snrAtNeighbourDb)) facts.push(['Hears your repeater at', `${formatSnr(reachResult.snrAtNeighbourDb)}, ${reachResult.returnedCount} of ${reachResult.sentCount} test packets`]);
+    if (Number.isFinite(node.snrOfRadioAtNodeDb)) facts.push(['Hears your radio at', `${formatSnr(node.snrOfRadioAtNodeDb)}, ${formatElapsedTimeSince(node.answeredRangeSearchAtMs)}`]);
+    if (Number.isFinite(node.snrOfNodeAtRadioDb)) facts.push(['Your radio hears it at', formatSnr(node.snrOfNodeAtRadioDb)]);
     if (contact) facts.push(['Hops to companion', contact.advertPathLength === null ? (contact.outPathLength >= 0 ? String(contact.outPathLength) : 'unknown') : contact.advertPathLength === 0 ? 'direct' : String(contact.advertPathLength)]);
     if (Number.isFinite(node.lastAdvertMs)) facts.push(['Last advert', formatElapsedTimeSince(node.lastAdvertMs)]);
     if (contact) facts.push(['Contact', contact.isSavedOnCompanion ? 'saved on companion' : 'discovered only']);
@@ -905,7 +1069,7 @@ export class MeshMapPanel extends LitElement {
         backdrop-filter: blur(10px);
         box-shadow: var(--mesh-shadow);
       }
-      .map-title, .legend, .inspector, .relayed-senders {
+      .map-title, .legend, .inspector, .relayed-senders, .measurement-panel {
         background: color-mix(in srgb, var(--mesh-surface) 80%, transparent);
         border: 1px solid var(--mesh-border);
         backdrop-filter: blur(14px) saturate(1.3);
@@ -1011,6 +1175,103 @@ export class MeshMapPanel extends LitElement {
       .relayed-sender__name { font-size: 12.5px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .relayed-sender__detail { font-size: 10.5px; color: var(--mesh-text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
       .relayed-sender__pin { color: #f472b6; display: grid; }
+      .measurement-panel {
+        width: 100%;
+        min-height: 0;
+        flex: 0 1 auto;
+        display: flex;
+        flex-direction: column;
+        padding: 8px 8px 8px;
+        border-radius: var(--mesh-radius-medium);
+        animation: relayed-senders-in 0.3s var(--mesh-ease-out) both;
+      }
+      .measurement-panel__heading {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        min-height: 26px;
+        padding: 0 2px 4px 6px;
+        font-size: 10.5px;
+        font-weight: 650;
+        text-transform: uppercase;
+        letter-spacing: 0.08em;
+        color: var(--mesh-accent-text);
+      }
+      .measurement-panel__action, .measurement-row__action {
+        flex: none;
+        width: 26px;
+        height: 26px;
+        display: grid;
+        place-items: center;
+        border: none;
+        border-radius: 8px;
+        background: color-mix(in srgb, var(--mesh-accent) 14%, transparent);
+        color: var(--mesh-accent-text);
+        cursor: pointer;
+        transition: background 0.18s, transform 0.18s var(--mesh-ease-out);
+      }
+      .measurement-panel__action:hover:not(:disabled), .measurement-row__action:hover:not(:disabled) { background: color-mix(in srgb, var(--mesh-accent) 28%, transparent); transform: scale(1.08); }
+      .measurement-panel__action:disabled, .measurement-row__action:disabled { cursor: default; opacity: 0.45; }
+      .measurement-panel__action--failed { background: color-mix(in srgb, var(--mesh-danger) 18%, transparent); color: var(--mesh-danger); }
+      .measurement-panel__action--busy { opacity: 1 !important; }
+      .measurement-panel__action--busy .icon { animation: measurement-search-spin 1.6s linear infinite; }
+      @keyframes measurement-search-spin { to { transform: rotate(360deg); } }
+      .measurement-panel__hint {
+        margin: 0;
+        padding: 0 6px 4px;
+        font-size: 11.5px;
+        line-height: 1.45;
+        color: var(--mesh-text-muted);
+      }
+      .measurement-panel__hint--error { color: var(--mesh-danger); }
+      .measurement-panel__list {
+        min-height: 0;
+        overflow-y: auto;
+        display: grid;
+        gap: 2px;
+        scrollbar-width: thin;
+        scrollbar-color: var(--mesh-border) transparent;
+      }
+      .measurement-row { display: flex; align-items: center; gap: 4px; }
+      .measurement-row__main {
+        flex: 1;
+        min-width: 0;
+        display: flex;
+        align-items: flex-start;
+        gap: 8px;
+        padding: 5px 6px;
+        border: 1px solid transparent;
+        border-radius: 10px;
+        background: transparent;
+        text-align: left;
+        cursor: pointer;
+        transition: background 0.18s, border-color 0.18s;
+      }
+      .measurement-row__main:hover:not(:disabled) { background: var(--mesh-surface-raised); border-color: var(--mesh-border); }
+      .measurement-row__main:disabled { cursor: default; }
+      .measurement-row__score {
+        flex: none;
+        width: 36px;
+        height: 26px;
+        border-radius: 8px;
+        display: grid;
+        grid-auto-flow: column;
+        place-content: center;
+        align-items: baseline;
+        font-size: 11.5px;
+        font-weight: 750;
+        font-variant-numeric: tabular-nums;
+        color: var(--measurement-color);
+        background: color-mix(in srgb, var(--measurement-color) 16%, transparent);
+        border: 1px solid color-mix(in srgb, var(--measurement-color) 45%, transparent);
+      }
+      .measurement-row__score small { font-size: 8.5px; font-weight: 650; margin-left: 1px; }
+      .measurement-row__text { min-width: 0; flex: 1; display: grid; }
+      .measurement-row__name { font-size: 12.5px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .measurement-row__detail { font-size: 10.5px; line-height: 1.4; color: var(--mesh-text-muted); }
+      .measurement-row__action--running { opacity: 1 !important; color: #f472b6; animation: measurement-test-pulse 1s ease-in-out infinite alternate; }
+      @keyframes measurement-test-pulse { to { transform: scale(1.18); } }
       .legend {
         padding: 10px 12px;
         border-radius: var(--mesh-radius-medium);

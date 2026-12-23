@@ -4,6 +4,7 @@ import { dirname } from 'node:path';
 export const DEFAULT_SETTINGS = {
   connection: null,
   ownRepeaterPublicKeyPrefix: '',
+  checkOnwardRelayOfSentMessages: true,
   companionMapPosition: null,
   notifyOnDirectMessage: true,
   notifyOnMention: true,

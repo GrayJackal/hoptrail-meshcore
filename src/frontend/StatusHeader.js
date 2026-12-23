@@ -1,7 +1,7 @@
 import { LitElement, css, html, nothing } from 'lit';
 import {
-  mdiAccessPoint, mdiAccountGroupOutline, mdiAntenna, mdiArrowLeft, mdiBattery, mdiBatteryLow, mdiBatteryMedium, mdiBroadcast, mdiBullhornOutline, mdiCardAccountDetailsOutline, mdiChevronRight, mdiCogOutline,
-  mdiKeyVariant, mdiPound, mdiRadioHandheld, mdiRadioTower, mdiSineWave, mdiThermometer, mdiTimerOutline, mdiWaveform, renderIcon,
+  mdiAccessPoint, mdiAccountGroupOutline, mdiAntenna, mdiArrowLeft, mdiBattery, mdiBatteryLow, mdiBatteryMedium, mdiBroadcast, mdiBullhornOutline, mdiCardAccountDetailsOutline, mdiCheckAll, mdiChevronRight, mdiCogOutline,
+  mdiEarHearing, mdiKeyVariant, mdiPound, mdiRadioHandheld, mdiRadioTower, mdiSineWave, mdiThermometer, mdiTimerOutline, mdiTransitConnectionVariant, mdiWaveform, renderIcon,
 } from './dashboard-icons.js';
 import { OPEN_OWN_CONTACT_EVENT, OPEN_RADIO_CHOOSER_EVENT, OPEN_REPEATER_MONITOR_EVENT, OPEN_SETTINGS_EVENT } from './dashboard-events.js';
 import { dashboardSharedStyles, followSystemDarkMode } from './dashboard-shared-styles.js';
@@ -13,11 +13,14 @@ import {
   BATTERY_LEVEL_GOOD, BATTERY_LEVEL_LOW, BATTERY_LEVEL_MEDIUM, estimateLithiumCellChargePercent, findBatteryLevel, findFirstTemperatureReading, formatAirTimeShare,
   formatBatteryVoltage, formatSensorReading, formatUptime, hasBatteryReading,
 } from './repeater-status-format.js';
-import { findSignalQualityForSnr, formatSnr } from './signal-strength-scale.js';
+import { summarizeConfirmationOfSentMessages, summarizeOnwardRelayOfSentMessages } from './sent-message-summary.js';
+import { calculateSignalHealthPercentage, findHealthColor, findSignalQualityForSnr, formatSnr } from './signal-strength-scale.js';
 import { formatElapsedTimeSince } from './time-format.js';
 
 const ELAPSED_TIME_REFRESH_INTERVAL_MS = 30000;
 const ADVERT_RESULT_SHOW_TIME_MS = 4000;
+const SENT_MESSAGE_LOOKBACK_MS = 7 * 24 * 60 * 60 * 1000;
+const DIRECT_ROUTE_HOP_COUNT = 0;
 const BATTERY_ICON_AND_COLOR_BY_LEVEL = {
   [BATTERY_LEVEL_GOOD]: { iconPath: mdiBattery, color: 'var(--mesh-success)' },
   [BATTERY_LEVEL_MEDIUM]: { iconPath: mdiBatteryMedium, color: 'var(--mesh-warning)' },
@@ -117,7 +120,12 @@ export class StatusHeader extends LitElement {
     if (!repeaterPrefix) return null;
     const contact = sharedMeshClient.contactNodes.find((candidate) => candidate.publicKey.startsWith(repeaterPrefix));
     const directoryNode = sharedNodeDirectory.findNodeByPublicKeyPrefix(repeaterPrefix);
-    return { publicKey: contact?.publicKey ?? directoryNode?.publicKey ?? repeaterPrefix, name: contact?.name ?? directoryNode?.name ?? repeaterPrefix.slice(0, 6).toUpperCase(), lastAdvertMs: contact?.lastAdvertMs };
+    return {
+      publicKey: contact?.publicKey ?? directoryNode?.publicKey ?? repeaterPrefix,
+      name: contact?.name ?? directoryNode?.name ?? repeaterPrefix.slice(0, 6).toUpperCase(),
+      lastAdvertMs: contact?.lastAdvertMs,
+      isInDirectRangeOfRadio: contact?.outPathLength === DIRECT_ROUTE_HOP_COUNT,
+    };
   }
 
   render() {
@@ -149,6 +157,7 @@ export class StatusHeader extends LitElement {
             ${companion ? html`<span class="chip">${renderIcon(mdiAccessPoint, 13)}${companion.transmitPowerDbm} dBm</span>` : nothing}
             <span class="chip">${renderIcon(mdiAccountGroupOutline, 13)}${sharedMeshClient.contactNodes.length} contacts · ${repeaterCount} repeaters</span>
             <span class="chip">${renderIcon(mdiPound, 13)}${sharedMeshClient.channels.length} channels</span>
+            ${this.renderConfirmedMessagesChip()}
             ${companion ? html`<button class="chip chip--button" title="Show the key and the contact link of this radio" @click=${this.openOwnContact}>${renderIcon(mdiCardAccountDetailsOutline, 13)}Your contact</button>` : nothing}
             ${!connection.isConnected && connection.problem ? html`<span class="chip chip--problem">${connection.problem}</span>` : nothing}
           </div>
@@ -174,7 +183,10 @@ export class StatusHeader extends LitElement {
     const linkToBase = this.messageRouteIndex.listRelaysHeardDirectlyByCompanion().find((relay) => ownRepeater.publicKey.startsWith(relay.hopId));
     const relaysIntoRepeater = this.messageRouteIndex.listRelaysHeardDirectlyByNode(ownRepeater.publicKey);
     const sendersInRange = this.messageRouteIndex.listSendersHeardThroughNode(ownRepeater.publicKey);
-    const signalQuality = findSignalQualityForSnr(linkToBase?.latestSnr);
+    // Without a message route through the repeater, the answer of the repeater to the range search gives the SNR.
+    const answerOfRepeaterToRangeSearch = sharedMeshClient.radioRangeSearch?.resultOfLastSearch?.nodes.find((nodeInRange) => nodeInRange.publicKey === ownRepeater.publicKey);
+    const snrOfRepeaterAtRadio = Number.isFinite(linkToBase?.latestSnr) ? linkToBase.latestSnr : answerOfRepeaterToRangeSearch?.snrOfNodeAtRadioDb;
+    const signalQuality = findSignalQualityForSnr(snrOfRepeaterAtRadio);
     const lastSeenMs = Math.max(linkToBase?.lastSeenMs ?? 0, ownRepeater.lastAdvertMs ?? 0);
     // The radio sends a request only to a contact. So the login and the status show only while the repeater is a contact on the radio.
     const monitor = sharedMeshClient.repeaterMonitor?.repeaterPublicKey === ownRepeater.publicKey ? sharedMeshClient.repeaterMonitor : null;
@@ -186,7 +198,9 @@ export class StatusHeader extends LitElement {
       </div>
       <div class="chips">
         ${this.renderRepeaterStatusChips(monitor)}
-        <span class="chip" style="--chip-accent:${signalQuality.color}">${renderIcon(mdiSineWave, 13)}${Number.isFinite(linkToBase?.latestSnr) ? html`<b>${formatSnr(linkToBase.latestSnr)}</b> at the radio` : 'No signal reading yet'}</span>
+        ${this.renderHeardByRepeaterChip(monitor, ownRepeater)}
+        ${this.renderOnwardRelayChip()}
+        <span class="chip" style="--chip-accent:${signalQuality.color}">${renderIcon(mdiSineWave, 13)}${Number.isFinite(snrOfRepeaterAtRadio) ? html`<b>${formatSnr(snrOfRepeaterAtRadio)}</b> at the radio` : 'No signal reading yet'}</span>
         <span class="chip">${relaysIntoRepeater.length} ${relaysIntoRepeater.length === 1 ? 'repeater' : 'repeaters'} seen relaying to it</span>
         <span class="chip">${sendersInRange.length} ${sendersInRange.length === 1 ? 'person' : 'people'} heard through it</span>
         ${this.renderRepeaterLoginOrDetailsChip(monitor)}
@@ -210,6 +224,35 @@ export class StatusHeader extends LitElement {
       <span class="chip" title="Share of the uptime that the repeater transmitted">${renderIcon(mdiBroadcast, 13)}${formatAirTimeShare(status.transmitAirTimeSeconds, status.uptimeSeconds)} airtime</span>
       ${temperatureReading ? html`<span class="chip" title="Temperature at the repeater">${renderIcon(mdiThermometer, 13)}${formatSensorReading(temperatureReading).valueText}</span>` : nothing}
     `;
+  }
+
+  // The repeater reports the SNR of the last packet that it received. At a status answer, that packet is the request
+  // of the radio, when the radio reaches the repeater with no relay. The share of answered requests lowers the result.
+  renderHeardByRepeaterChip(monitor, ownRepeater) {
+    const status = monitor?.status;
+    if (!monitor?.hasLogin || !status || !ownRepeater.isInDirectRangeOfRadio) return nothing;
+    const signalHealthPercentage = calculateSignalHealthPercentage(status.lastSnrDb, sharedMeshClient.companion?.spreadingFactor);
+    const answeredShare = monitor.statusRequestCount > 0 ? monitor.statusAnswerCount / monitor.statusRequestCount : 1;
+    const heardPercentage = Math.round(signalHealthPercentage * answeredShare);
+    if (!Number.isFinite(heardPercentage)) return nothing;
+    const explanation = `Signal margin of your radio at the repeater (${formatSnr(status.lastSnrDb)}), times the share of status requests with an answer (${monitor.statusAnswerCount} of ${monitor.statusRequestCount}). 100 % is 15 dB above the decode limit.`;
+    return html`<span class="chip" style="--chip-accent:${findHealthColor(heardPercentage)}" title=${explanation}>${renderIcon(mdiEarHearing, 13)}hears you <b>${heardPercentage} %</b></span>`;
+  }
+
+  renderOnwardRelayChip() {
+    const { checkedCount, relayedCount } = summarizeOnwardRelayOfSentMessages(sharedMeshClient.listMessages(), SENT_MESSAGE_LOOKBACK_MS);
+    if (checkedCount === 0) return nothing;
+    const relayedPercentage = Math.round((relayedCount / checkedCount) * 100);
+    const explanation = `Channel messages of the last 7 days that a neighbour of the repeater repeated: ${relayedCount} of ${checkedCount} checked. The repeater counts the repeats that it hears.`;
+    return html`<span class="chip" style="--chip-accent:${findHealthColor(relayedPercentage)}" title=${explanation}>${renderIcon(mdiTransitConnectionVariant, 13)}sent on <b>${relayedPercentage} %</b></span>`;
+  }
+
+  renderConfirmedMessagesChip() {
+    const { sentCount, confirmedCount } = summarizeConfirmationOfSentMessages(sharedMeshClient.listMessages(), SENT_MESSAGE_LOOKBACK_MS);
+    if (sentCount === 0) return nothing;
+    const confirmedPercentage = Math.round((confirmedCount / sentCount) * 100);
+    const explanation = `Messages of the last 7 days with a confirmation: ${confirmedCount} of ${sentCount}. A channel message counts when a repeater relayed it. A direct message counts when the person acknowledged it.`;
+    return html`<span class="chip" style="--chip-accent:${findHealthColor(confirmedPercentage)}" title=${explanation}>${renderIcon(mdiCheckAll, 13)}confirmed <b>${confirmedPercentage} %</b></span>`;
   }
 
   renderRepeaterLoginOrDetailsChip(monitor) {

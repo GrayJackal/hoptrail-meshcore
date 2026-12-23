@@ -8,6 +8,7 @@ const AES_BLOCK_BYTE_COUNT = 16;
 const TIMESTAMP_BYTE_COUNT = 4;
 const TEXT_FLAGS_BYTE_COUNT = 1;
 const COORDINATE_SCALE = 1e6;
+const TRACE_TAG_BYTE_COUNT = 4;
 
 const toHex = (bytes) => Buffer.from(bytes).toString('hex');
 
@@ -47,9 +48,11 @@ export class ReceivedPacketDecoder {
       hopIds: packet.getPathHashes().map(toHex),
       channelMessage: null,
       advert: null,
+      tracePacket: null,
     };
     if (decodedPacket.payloadType === Packet.PAYLOAD_TYPE_GRP_TXT) decodedPacket.channelMessage = this.decryptChannelMessage(packet.payload);
     if (decodedPacket.payloadType === Packet.PAYLOAD_TYPE_ADVERT) decodedPacket.advert = this.readAdvert(packet);
+    if (decodedPacket.payloadType === Packet.PAYLOAD_TYPE_TRACE) decodedPacket.tracePacket = this.readTracePacket(packet);
     return decodedPacket;
   }
 
@@ -75,6 +78,13 @@ export class ReceivedPacketDecoder {
       };
     }
     return null;
+  }
+
+  // In a trace packet, the path holds one SNR for each relay that the packet passed. The payload starts with the tag.
+  readTracePacket(packet) {
+    const payloadBuffer = Buffer.from(packet.payload);
+    if (payloadBuffer.length < TRACE_TAG_BYTE_COUNT) return null;
+    return { tag: payloadBuffer.readUInt32LE(0), passedRelayCount: packet.path.length };
   }
 
   readAdvert(packet) {

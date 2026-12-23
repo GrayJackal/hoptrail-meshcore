@@ -1,6 +1,6 @@
 {
   "name": "hoptrail-meshcore",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
   "description": "HopTrail: a desktop client for a MeshCore companion radio with chat, mesh map and message routes.",
@@ -33,6 +33,7 @@
     "start": "npm run build && electron .",
     "headless": "npm run build && node src/backend/run-headless.js",
     "icons": "node tools/generate-app-icons.mjs",
+    "test": "node test/check-trace-and-discovery-frames.mjs && node test/check-onward-relay-judgement.mjs",
     "package": "npm run build && electron-builder --win --publish never",
     "package:local": "npm run build && electron-builder --win --publish never --config.win.signAndEditExecutable=false"
   },

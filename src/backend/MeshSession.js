@@ -10,10 +10,13 @@ import { FirmwareCatalog, INSTALL_METHOD_UF2 } from './firmware/FirmwareCatalog.
 import { loadRadioPresets } from './firmware/RadioPresetList.js';
 import { installFirmwareOnUf2Drive, listUf2BootloaderDrives } from './firmware/Uf2FirmwareInstaller.js';
 import { MessageArchive } from './MessageArchive.js';
+import { OnwardRelayCheck } from './OnwardRelayCheck.js';
 import { PublicNodeDirectory } from './PublicNodeDirectory.js';
+import { RadioRangeSearch } from './RadioRangeSearch.js';
 import { ReceivedPacketDecoder } from './ReceivedPacketDecoder.js';
 import { RepeaterMonitor } from './RepeaterMonitor.js';
 import { RepeaterPasswordStore } from './RepeaterPasswordStore.js';
+import { RepeaterReachTest } from './RepeaterReachTest.js';
 
 export const DELIVERY_STATE_SENDING = 'sending';
 export const DELIVERY_STATE_SENT = 'sent';
@@ -46,6 +49,7 @@ const CONTACT_NAME_MAXIMUM_BYTES = 31;
 const KEY_CHARACTERS_IN_PLACEHOLDER_NAME = 8;
 const CONTACT_RELOAD_ATTEMPTS_AFTER_ADD = 5;
 const WAIT_BETWEEN_CONTACT_RELOADS_MS = 600;
+const NEIGHBOUR_KEY_PREFIX_PATTERN = /^[0-9a-f]{4,64}$/i;
 
 const buildChannelConversationKey = (channelIndex) => `channel:${channelIndex}`;
 const buildDirectConversationKey = (publicKeyPrefix) => `direct:${publicKeyPrefix.slice(0, 12)}`;
@@ -76,6 +80,23 @@ export class MeshSession extends EventEmitter {
       passwordStore: this.repeaterPasswordStore,
       reportChangedState: (repeaterMonitor) => this.sendUpdate({ type: 'repeater-monitor-changed', repeaterMonitor }),
     });
+    this.repeaterReachTest = new RepeaterReachTest({
+      radioLink: this.radioLink,
+      packetDecoder: this.packetDecoder,
+      resultFilePath: join(dataDirectoryPath, 'repeater-reach-results.json'),
+      reportChangedState: (repeaterReachTest) => this.sendUpdate({ type: 'repeater-reach-test-changed', repeaterReachTest }),
+    });
+    this.radioRangeSearch = new RadioRangeSearch({
+      radioLink: this.radioLink,
+      readConnectedRadioPublicKey: () => this.companion?.publicKey ?? null,
+      resultFilePath: join(dataDirectoryPath, 'nodes-in-range-of-radio.json'),
+      reportChangedState: (radioRangeSearch) => this.sendUpdate({ type: 'radio-range-search-changed', radioRangeSearch }),
+    });
+    this.onwardRelayCheck = new OnwardRelayCheck({
+      readRepeaterStatus: () => this.repeaterMonitor.readStatusOutsideSchedule(),
+      findMessageById: (messageId) => this.messageArchive.findMessageById(messageId),
+      saveCheckStateInMessage: (messageId, onwardRelay) => this.saveOnwardRelayCheckStateInMessage(messageId, onwardRelay),
+    });
     this.isDownloadingPublicNodeDirectory = false;
     this.publicNodeDirectoryDownloadNotBeforeMs = 0;
     this.isInstallingFirmware = false;
@@ -96,6 +117,8 @@ export class MeshSession extends EventEmitter {
     this.messageArchive.loadMessagesFromFile();
     this.publicNodeDirectory.loadFromCacheFile();
     this.repeaterPasswordStore.loadKeptPasswordsFromFile();
+    this.repeaterReachTest.loadResultsFromFile();
+    this.radioRangeSearch.loadResultFromFile();
     this.packetCopyCleanupTimer = setInterval(() => this.forgetOldPacketCopies(), PACKET_COPY_CLEANUP_INTERVAL_MS);
     if (this.settings.values.connection) this.radioLink.connectAndStayConnected(this.settings.values.connection);
   }
@@ -145,6 +168,8 @@ export class MeshSession extends EventEmitter {
       settings: this.settings.values,
       hasDesktopShell: this.hasDesktopShell,
       repeaterMonitor: this.repeaterMonitor.buildStateForUserInterface(),
+      repeaterReachTest: this.repeaterReachTest.buildStateForUserInterface(),
+      radioRangeSearch: this.radioRangeSearch.buildStateForUserInterface(),
     };
   }
 
@@ -325,14 +350,26 @@ export class MeshSession extends EventEmitter {
     this.saveMessageAndSendUpdate(message);
     // Repeaters send back the packet with the sender name in front of the text. The key must match that packet.
     this.messageIdByPacketCopyKey.set(buildPacketCopyKey(channelIndex, message.senderTimestamp, `${message.senderName}${SENDER_SEPARATOR}${text}`), message.id);
+    const repeaterCountersBeforeSend = this.canCheckOnwardRelayOfSentMessages() ? await this.onwardRelayCheck.readCountersBeforeSendOfMessage(message.id) : null;
     try {
       await this.radioLink.sendChannelMessage(channelIndex, message.senderTimestamp, text);
       const currentMessage = this.messageArchive.findMessageById(message.id);
       if (currentMessage.deliveryState === DELIVERY_STATE_SENDING) this.saveMessageAndSendUpdate({ ...currentMessage, deliveryState: DELIVERY_STATE_SENT });
+      if (repeaterCountersBeforeSend) this.onwardRelayCheck.checkOnwardRelayAfterSendOfMessage(message.id, repeaterCountersBeforeSend);
     } catch (error) {
+      this.onwardRelayCheck.stopCheckOfMessageThatWasNotSent(message.id);
       this.saveMessageAndSendUpdate({ ...this.messageArchive.findMessageById(message.id), deliveryState: DELIVERY_STATE_FAILED, failureReason: error?.message ?? String(error) });
     }
     return { messageId: message.id };
+  }
+
+  canCheckOnwardRelayOfSentMessages() {
+    return this.settings.values.checkOnwardRelayOfSentMessages !== false && this.repeaterMonitor.canReadStatusNow();
+  }
+
+  saveOnwardRelayCheckStateInMessage(messageId, onwardRelay) {
+    const message = this.messageArchive.findMessageById(messageId);
+    if (message) this.saveMessageAndSendUpdate({ ...message, onwardRelay });
   }
 
   async sendDirectMessage({ publicKeyPrefix, text }) {
@@ -544,6 +581,35 @@ export class MeshSession extends EventEmitter {
   async readOwnRepeaterStatusNow() {
     if (!this.repeaterMonitor.canReadStatusNow()) throw new Error('Connect the radio and log in to the repeater first');
     this.repeaterMonitor.readStatusAndScheduleNextRead();
+    return {};
+  }
+
+  // The search takes about 45 seconds. The result goes to the pages as updates, so the command does not wait for it.
+  async searchForNeighboursOfOwnRepeater() {
+    if (this.repeaterMonitor.isSearchingForNeighbours) throw new Error('A search is in progress');
+    if (!this.repeaterMonitor.canSearchForNeighboursNow()) throw new Error('Log in to the repeater with the admin password first');
+    this.repeaterMonitor.askRepeaterToFindNeighboursAndReadList();
+    return {};
+  }
+
+  // A test sends packets on the mesh. The result goes to the pages as updates, so the command does not wait for it.
+  async testReachOfOwnRepeaterToNeighbour({ neighbourPublicKeyPrefix }) {
+    if (!this.isConnected) throw new Error('The radio is not connected');
+    const repeaterPublicKey = this.findOwnRepeaterPublicKey();
+    if (!repeaterPublicKey) throw new Error('The radio does not have your repeater as a contact');
+    if (!NEIGHBOUR_KEY_PREFIX_PATTERN.test(neighbourPublicKeyPrefix ?? '')) throw new Error('The neighbour is not valid');
+    if (this.repeaterReachTest.isTestRunning()) throw new Error('A test is in progress');
+    this.repeaterReachTest.testReachFromRepeaterToNeighbour({ repeaterPublicKey, neighbourPublicKeyPrefix });
+    return {};
+  }
+
+  // ---- Range of the radio ----
+
+  // The search sends two small packets to the nodes in direct range. The result goes to the pages as updates.
+  async searchForNodesInDirectRangeOfRadio() {
+    if (!this.isConnected) throw new Error('The radio is not connected');
+    if (this.radioRangeSearch.isSearching) throw new Error('A search is in progress');
+    this.radioRangeSearch.findNodesInDirectRangeOfRadio();
     return {};
   }
 

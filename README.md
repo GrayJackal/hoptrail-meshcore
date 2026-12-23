@@ -12,6 +12,7 @@ It stays connected in the system tray, so it records messages and routes while t
 - **Message routes:** click a message to see the repeaters that relayed it, drawn on the map. The radio reports the route only while a program listens, which is why the app stays connected.
 - **Your repeater:** choose a repeater in the settings. The map then shows which repeaters relay to it and which people are in its direct range.
 - **Repeater status:** log in to your repeater with its guest or its admin password. The header then shows the battery, the uptime, the noise floor, the airtime and the temperature of the repeater. "Details" lists all counters, the sensors and the neighbours that the repeater hears, and the map draws the links to these neighbours.
+- **Who hears you:** a search finds the repeaters in direct range of your radio and shows how well each one hears you. A reach test shows how well a neighbour hears your repeater. A check on each channel message that you send shows if a neighbour of your repeater sent it on. See [Who hears you](#who-hears-you).
 - **Notifications:** a popup at the bottom right of the screen, with a sound, for a direct message and for a mention of your name in a channel. The popup is a window of the app, so it shows also while the system is set to Do Not Disturb.
 - **Advertise:** a button in the header sends an advert of your radio, to the nodes in range or to the whole mesh.
 - **Radio setup:** install or update the MeshCore firmware on a board and give it its name.
@@ -80,10 +81,30 @@ Choose your repeater in the settings, then select "Log in to see the battery" in
 - The guest password is enough to read the status. With the admin password, the repeater also gives the readings of all its sensors.
 - The app reads the status after the login and then each 30 minutes. "Read again" in the details reads it immediately.
 - Each read sends up to three small requests from your radio to the repeater: status, sensors and neighbours. A request contains no name and no position.
+- The check of a sent channel message sends two more status requests for each message. "Check that a neighbour repeats each channel message that you send" in the settings turns it off.
 - A repeater that restarts forgets a guest. The app then logs in again with the password that it has.
 - The battery percentage is an estimate for one lithium-ion cell. For a different battery, read the voltage.
 
 With "Keep the password on this computer", the desktop app writes the password to `repeater-passwords.json` in the data folder, in the protected form that the operating system gives (on Windows, the data protection of your user account). Without this option, and when the app runs without a window, the password stays in memory until the app stops. "Log out" deletes it.
+
+## Who hears you
+
+> These measurements are new. They were tested with a simulated radio (`tools/simulate-companion-radio.mjs`), not with a real radio yet.
+
+"Sent" tells only that your radio transmitted. These four measurements tell who received it. Each one transmits small packets, so each one starts only when you ask for it, except the check of sent messages, which you can turn off in the settings.
+
+| Measurement | Where | What it sends | What it tells |
+|---|---|---|---|
+| Repeaters in range of your radio | Radar button on the map | 2 discovery requests that no repeater relays | Each repeater in direct range answers with the SNR at which it heard your radio. The list shows that SNR and the SNR of the answer at your radio. The map draws these links for 6 hours. |
+| Neighbours of your repeater | "Find neighbours" in the repeater details, or the radar button in the reach list | The command `discover.neighbors` to your repeater, 2 times | The repeater asks the repeaters in its direct range to answer, then the app reads its neighbour list again. A repeater adds a neighbour by itself only when it hears an advert with no hop, and it loses the list at a restart. Needs the admin password. Takes about 45 seconds. |
+| Reach of your repeater | Antenna button on the map, or the play button of a neighbour in the repeater details | 3 trace packets on the path radio, repeater, neighbour, repeater, radio | Each relay adds the SNR at which it received the packet. The percentage is the share of packets that came back. "Hears your repeater at" is the SNR at the neighbour. Needs no login, but your radio must be in direct range of your repeater. |
+| Onward check of a sent channel message | Chip on the message, and "sent on" in the header | 2 status requests to your repeater for each message | The repeater counts each repeat of a packet that it hears. The app reads the counters before the send and 8 seconds after your radio hears the repeater relay the message. A new duplicate is a repeat by a neighbour. Needs a login to the repeater. |
+
+The chip on a sent message shows the number of repeats that the repeater heard. `0` means that the repeater sent the message and heard no repeat; a neighbour can still have received it. `?` means that a different packet arrived in the same time. `–` means that the repeater did not answer, or that its duplicate counter is full; a restart of the repeater sets the counter to zero.
+
+The header also shows "hears you": the signal margin of your radio at your repeater, times the share of status requests that the repeater answered. 0 % is the lowest SNR that a radio can decode at the spreading factor, and 100 % is 15 dB above it. This value shows only while your radio reaches the repeater with no relay. "confirmed" is the share of your messages of the last 7 days that a repeater relayed (channel) or the person acknowledged (direct message).
+
+The results of the range search and of the reach tests are kept in the data folder as `nodes-in-range-of-radio.json` and `repeater-reach-results.json`.
 
 ## Privacy
 
@@ -132,6 +153,7 @@ The setup has two sets of conventions. Select them in the setup or in the settin
 | `src/desktop` | The Electron shell: window, tray icon, notifications. |
 | `src/frontend` | The page: Lit components and a Leaflet map. |
 | `tools` | Build scripts, a probe that checks a USB port for a companion radio, and a simulated companion radio for tests without hardware. |
+| `test` | Checks of the frame formats and of the onward relay judgement. Run them with `npm test`. |
 
 A hop in a route is the first 1 to 3 bytes of the key of a repeater. Where more than one known repeater matches, the map shows the nearest one.
 

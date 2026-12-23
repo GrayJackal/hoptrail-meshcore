@@ -3,6 +3,12 @@ import { RemoteNodeDidNotAnswerError } from './CompanionRadioLink.js';
 const STATUS_READ_INTERVAL_MS = 30 * 60 * 1000;
 const MINIMUM_TIME_BETWEEN_READS_AFTER_RECONNECT_MS = 5 * 60 * 1000;
 const PASSWORD_MAXIMUM_BYTE_COUNT = 15;
+const NEIGHBOUR_SEARCH_COMMAND_LINE = 'discover.neighbors';
+const NEIGHBOUR_SEARCH_REQUEST_COUNT = 2;
+const WAIT_FOR_ANSWERS_OF_NEIGHBOURS_MS = 20000;
+const COMMAND_REFUSED_ANSWER_PATTERN = /^(err|unknown)/i;
+
+const waitMilliseconds = (milliseconds) => new Promise((resolve) => { setTimeout(resolve, milliseconds); });
 
 // Reads the status of the repeater of the user: one time after the login, then at a fixed interval. Each read
 // sends packets on the mesh, so the monitor reads only for a repeater that the user logged in to.
@@ -15,6 +21,7 @@ export class RepeaterMonitor {
     this.isRadioConnected = false;
     this.isLoggingIn = false;
     this.isReadingStatus = false;
+    this.isSearchingForNeighbours = false;
     this.hasPlannedStatusReadOnThisConnection = false;
     this.lastStatusReadStartedAtMs = null;
     this.nextStatusReadTimer = null;
@@ -31,6 +38,9 @@ export class RepeaterMonitor {
     this.neighbours = [];
     this.totalNeighbourCount = null;
     this.neighboursReadAtMs = null;
+    this.neighbourSearchProblem = null;
+    this.statusRequestCount = 0;
+    this.statusAnswerCount = 0;
     this.problem = null;
   }
 
@@ -51,6 +61,10 @@ export class RepeaterMonitor {
       neighbours: this.neighbours,
       totalNeighbourCount: this.totalNeighbourCount,
       neighboursReadAtMs: this.neighboursReadAtMs,
+      isSearchingForNeighbours: this.isSearchingForNeighbours,
+      neighbourSearchProblem: this.neighbourSearchProblem,
+      statusRequestCount: this.statusRequestCount,
+      statusAnswerCount: this.statusAnswerCount,
       problem: this.problem,
     };
   }
@@ -172,13 +186,21 @@ export class RepeaterMonitor {
   // lost a guest from the list. So after a silent status request, the monitor logs in again and asks one more time.
   async readStatusAndLogInAgainWhenRepeaterIsSilent(repeaterPublicKey, isStillTheMonitoredLogin) {
     try {
-      return await this.radioLink.readRemoteNodeStatus(repeaterPublicKey);
+      return await this.requestStatusAndCountAnswer(repeaterPublicKey, isStillTheMonitoredLogin);
     } catch (error) {
       if (!(error instanceof RemoteNodeDidNotAnswerError) || !isStillTheMonitoredLogin()) throw error;
       const { hasAdminRights } = await this.radioLink.logInToRemoteNode(repeaterPublicKey, this.passwordStore.findPasswordForRepeater(repeaterPublicKey));
       if (isStillTheMonitoredLogin()) this.hasAdminRights = hasAdminRights;
-      return this.radioLink.readRemoteNodeStatus(repeaterPublicKey);
+      return this.requestStatusAndCountAnswer(repeaterPublicKey, isStillTheMonitoredLogin);
     }
+  }
+
+  // The share of requests with an answer tells how often a packet gets lost between the radio and the repeater.
+  async requestStatusAndCountAnswer(repeaterPublicKey, isStillTheMonitoredLogin) {
+    if (isStillTheMonitoredLogin()) this.statusRequestCount += 1;
+    const status = await this.radioLink.readRemoteNodeStatus(repeaterPublicKey);
+    if (isStillTheMonitoredLogin()) this.statusAnswerCount += 1;
+    return status;
   }
 
   // A repeater with an old firmware does not answer these two requests. The values from the read before then stay.
@@ -194,5 +216,63 @@ export class RepeaterMonitor {
     this.neighbours = neighbourList.neighbours;
     this.totalNeighbourCount = neighbourList.totalNeighbourCount;
     this.neighboursReadAtMs = Date.now();
+  }
+
+  // The check of a sent message needs the packet counters at the time of the send, not at the time of the schedule.
+  async readStatusOutsideSchedule() {
+    if (!this.canReadStatusNow()) throw new Error('Connect the radio and log in to the repeater first');
+    const loginNumberAtStart = this.monitoredLoginNumber;
+    const isStillTheMonitoredLogin = () => loginNumberAtStart === this.monitoredLoginNumber;
+    let status;
+    try {
+      status = await this.requestStatusAndCountAnswer(this.repeaterPublicKey, isStillTheMonitoredLogin);
+    } catch (error) {
+      if (isStillTheMonitoredLogin()) this.sendStateToUserInterface();
+      throw error;
+    }
+    if (isStillTheMonitoredLogin()) {
+      this.status = status;
+      this.statusReadAtMs = Date.now();
+      this.problem = null;
+      this.sendStateToUserInterface();
+    }
+    return status;
+  }
+
+  // ---- Neighbour search ----
+
+  canSearchForNeighboursNow() {
+    return this.canReadStatusNow() && this.hasAdminRights !== false && !this.isSearchingForNeighbours;
+  }
+
+  // The repeater adds a neighbour by itself only when it hears an advert with no hop, and it loses the list at
+  // a restart. The command makes each repeater in direct range answer at once. The search takes about 45 seconds.
+  async askRepeaterToFindNeighboursAndReadList() {
+    if (!this.canSearchForNeighboursNow()) return;
+    const repeaterPublicKey = this.repeaterPublicKey;
+    const loginNumberAtStart = this.monitoredLoginNumber;
+    const isStillTheMonitoredLogin = () => loginNumberAtStart === this.monitoredLoginNumber;
+    this.isSearchingForNeighbours = true;
+    this.neighbourSearchProblem = null;
+    this.sendStateToUserInterface();
+    try {
+      // One request can get no answer, because the answers of the neighbours can collide.
+      for (let requestNumber = 0; requestNumber < NEIGHBOUR_SEARCH_REQUEST_COUNT && isStillTheMonitoredLogin(); requestNumber += 1) {
+        const { answerText } = await this.radioLink.runCommandLineOnRemoteNode(repeaterPublicKey, NEIGHBOUR_SEARCH_COMMAND_LINE);
+        if (COMMAND_REFUSED_ANSWER_PATTERN.test(answerText)) throw new Error('The firmware of the repeater has no neighbour search');
+        await waitMilliseconds(WAIT_FOR_ANSWERS_OF_NEIGHBOURS_MS);
+      }
+      if (!isStillTheMonitoredLogin()) return;
+      const neighbourList = await this.radioLink.readRemoteNodeNeighbours(repeaterPublicKey);
+      if (!isStillTheMonitoredLogin()) return;
+      this.neighbours = neighbourList.neighbours;
+      this.totalNeighbourCount = neighbourList.totalNeighbourCount;
+      this.neighboursReadAtMs = Date.now();
+    } catch (error) {
+      if (isStillTheMonitoredLogin()) this.neighbourSearchProblem = error instanceof RemoteNodeDidNotAnswerError ? 'The repeater did not answer. The search needs the admin password.' : error?.message ?? String(error);
+    } finally {
+      this.isSearchingForNeighbours = false;
+      this.sendStateToUserInterface();
+    }
   }
 }

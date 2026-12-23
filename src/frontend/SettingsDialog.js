@@ -25,6 +25,7 @@ export class SettingsDialog extends LitElement {
     playNotificationSound: { state: true },
     regionalProfile: { state: true },
     downloadPublicNodeMap: { state: true },
+    checkOnwardRelayOfSentMessages: { state: true },
     alwaysOpenChosenRadio: { state: true },
     startWithSystem: { state: true },
     keepRunningInBackground: { state: true },
@@ -49,6 +50,7 @@ export class SettingsDialog extends LitElement {
     this.playNotificationSound = settings.playNotificationSound !== false;
     this.regionalProfile = settings.regionalProfile ?? REGIONAL_PROFILE_MESHCORE_DEFAULT;
     this.downloadPublicNodeMap = settings.downloadPublicNodeMap !== false;
+    this.checkOnwardRelayOfSentMessages = settings.checkOnwardRelayOfSentMessages !== false;
     this.alwaysOpenChosenRadio = settings.alwaysOpenChosenRadio !== false;
     this.startWithSystem = settings.startWithSystem !== false;
     this.keepRunningInBackground = settings.keepRunningInBackground !== false;
@@ -102,6 +104,7 @@ export class SettingsDialog extends LitElement {
       playNotificationSound: this.playNotificationSound,
       regionalProfile: this.regionalProfile,
       downloadPublicNodeMap: this.downloadPublicNodeMap,
+      checkOnwardRelayOfSentMessages: this.checkOnwardRelayOfSentMessages,
       alwaysOpenChosenRadio: this.alwaysOpenChosenRadio,
       startWithSystem: this.startWithSystem,
       keepRunningInBackground: this.keepRunningInBackground,
@@ -174,6 +177,8 @@ export class SettingsDialog extends LitElement {
                 ${repeaters.map((repeater) => html`<option value=${repeater.publicKeyPrefix} ?selected=${this.ownRepeaterPublicKeyPrefix && repeater.publicKey.startsWith(this.ownRepeaterPublicKeyPrefix)}>${repeater.name}</option>`)}
               </select>
             </label>
+            <label class="check"><input type="checkbox" .checked=${this.checkOnwardRelayOfSentMessages} @change=${(event) => { this.checkOnwardRelayOfSentMessages = event.target.checked; }} /><span>Check that a neighbour repeats each channel message that you send</span></label>
+            <p class="note">Sends two status requests to the repeater for each message.</p>
           </fieldset>
 
           <fieldset>

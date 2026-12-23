@@ -35,7 +35,10 @@ function createLink(kind, fromNode, toNode, details = {}) {
   };
 }
 
-export function buildMeshNetworkModel({ companion, contacts, trackedRepeater, nodeDirectory, ownRepeaterPublicKeyPrefix, ownRepeaterFallbackName, sendersHeardThroughOwnRepeater = [], relaysHeardDirectlyByOwnRepeater = [], relaysHeardDirectlyByCompanion = [] }) {
+export function buildMeshNetworkModel({
+  companion, contacts, trackedRepeater, nodeDirectory, ownRepeaterPublicKeyPrefix, ownRepeaterFallbackName,
+  sendersHeardThroughOwnRepeater = [], relaysHeardDirectlyByOwnRepeater = [], relaysHeardDirectlyByCompanion = [], nodesInDirectRangeOfRadio = [],
+}) {
   const nodesById = new Map();
   const links = [];
   const ownRepeaterPrefix = (ownRepeaterPublicKeyPrefix ?? '').toLowerCase();
@@ -128,49 +131,92 @@ export function buildMeshNetworkModel({ companion, contacts, trackedRepeater, no
   // The neighbour list of the repeater fills slowly, because it needs an advert from each neighbour. The message
   // routes show a direct link sooner: the relay before the repeater in a route is in direct range of the repeater.
   const relayCandidates = listRelayCandidates(contacts, nodeDirectory);
-  const findOrCreateNodeForHopId = (hopId, nodeThatHeardTheRelay, role) => {
-    const relayNode = resolveHopIdsToRelayNodes([hopId], nodeThatHeardTheRelay, relayCandidates, nodeThatHeardTheRelay.publicKey)[0]?.relayNode;
+  const sortRelaysByLongestHopIdFirst = (relays) => [...relays].sort((firstRelay, secondRelay) => secondRelay.hopId.length - firstRelay.hopId.length);
+  const listNodesLinkedDirectlyTo = (targetNode, linkKinds) => links.filter((link) => linkKinds.includes(link.kind) && link.toNodeId === targetNode.id).map((link) => nodesById.get(link.fromNodeId));
+  // A short hop ID can match two repeaters at the same site. The repeater that has a known direct link is the sender.
+  const findOrCreateNodeForHopId = (hopId, nodeThatHeardTheRelay, role, nodesWithKnownDirectLink) => {
+    const knownMatches = nodesWithKnownDirectLink.filter((node) => node.publicKey.startsWith(hopId));
+    if (knownMatches.length === 1) return knownMatches[0];
+    const candidates = knownMatches.length > 1 ? knownMatches.filter(hasValidPosition) : relayCandidates;
+    const relayNode = resolveHopIdsToRelayNodes([hopId], nodeThatHeardTheRelay, candidates, nodeThatHeardTheRelay.publicKey)[0]?.relayNode ?? knownMatches[0];
     if (!relayNode || relayNode.publicKey === companion?.publicKey) return null;
     return findOrCreateNodeForPublicKeyPrefix(relayNode.publicKey, role, relayNode.name);
   };
   if (ownRepeaterNode && hasValidPosition(ownRepeaterNode)) {
-    for (const relay of relaysHeardDirectlyByOwnRepeater) {
-      const relayNode = findOrCreateNodeForHopId(relay.hopId, ownRepeaterNode, NODE_ROLE_NEIGHBOUR);
-      if (!relayNode || relayNode === ownRepeaterNode) continue;
+    for (const relay of sortRelaysByLongestHopIdFirst(relaysHeardDirectlyByOwnRepeater)) {
+      const nodesInDirectRangeOfOwnRepeater = listNodesLinkedDirectlyTo(ownRepeaterNode, [LINK_KIND_REPEATER_NEIGHBOUR, LINK_KIND_SEEN_IN_ROUTES]);
+      const relayNode = findOrCreateNodeForHopId(relay.hopId, ownRepeaterNode, NODE_ROLE_NEIGHBOUR, nodesInDirectRangeOfOwnRepeater);
+      if (!relayNode || relayNode === ownRepeaterNode || relayNode === companionNode) continue;
       if (relayNode.role === NODE_ROLE_HEARD) relayNode.role = NODE_ROLE_NEIGHBOUR;
-      relayNode.packetsRelayedToOwnRepeater = relay.packetCount;
-      relayNode.lastRelayedToOwnRepeaterMs = relay.lastSeenMs;
+      relayNode.packetsRelayedToOwnRepeater = (relayNode.packetsRelayedToOwnRepeater ?? 0) + relay.packetCount;
+      relayNode.lastRelayedToOwnRepeaterMs = Math.max(relayNode.lastRelayedToOwnRepeaterMs ?? 0, relay.lastSeenMs);
       const isInNeighbourList = links.some((link) => link.kind === LINK_KIND_REPEATER_NEIGHBOUR && link.fromNodeId === relayNode.id);
       if (isInNeighbourList) continue;
+      const existingSeenInRoutesLink = links.find((link) => link.kind === LINK_KIND_SEEN_IN_ROUTES && link.fromNodeId === relayNode.id);
+      if (existingSeenInRoutesLink) {
+        existingSeenInRoutesLink.packetCount += relay.packetCount;
+        existingSeenInRoutesLink.lastHeardMs = Math.max(existingSeenInRoutesLink.lastHeardMs, relay.lastSeenMs);
+        continue;
+      }
       const link = createLink(LINK_KIND_SEEN_IN_ROUTES, relayNode, ownRepeaterNode, { lastHeardMs: relay.lastSeenMs });
       link.packetCount = relay.packetCount;
       links.push(link);
     }
   }
   if (companionNode && hasValidPosition(companionNode)) {
-    for (const relay of relaysHeardDirectlyByCompanion) {
+    for (const relay of sortRelaysByLongestHopIdFirst(relaysHeardDirectlyByCompanion)) {
       if (ownRepeaterNode?.publicKey.startsWith(relay.hopId)) {
         const companionRepeaterLink = links.find((link) => link.kind === LINK_KIND_COMPANION_REPEATER);
         if (companionRepeaterLink && Number.isFinite(relay.latestSnr)) {
-          companionRepeaterLink.snr = relay.latestSnr;
-          companionRepeaterLink.signalQuality = findSignalQualityForSnr(relay.latestSnr);
-          companionRepeaterLink.lastHeardMs = relay.lastSeenMs;
-          companionRepeaterLink.packetCount = relay.packetCount;
+          const isNewestRelayRecord = !(relay.lastSeenMs < companionRepeaterLink.newestRelayRecordMs);
+          if (isNewestRelayRecord) {
+            companionRepeaterLink.snr = relay.latestSnr;
+            companionRepeaterLink.signalQuality = findSignalQualityForSnr(relay.latestSnr);
+            companionRepeaterLink.lastHeardMs = relay.lastSeenMs;
+            companionRepeaterLink.newestRelayRecordMs = relay.lastSeenMs;
+          }
+          companionRepeaterLink.packetCount = (companionRepeaterLink.packetCount ?? 0) + relay.packetCount;
         }
         continue;
       }
-      const relayNode = findOrCreateNodeForHopId(relay.hopId, companionNode, NODE_ROLE_HEARD);
-      if (!relayNode) continue;
+      const relayNode = findOrCreateNodeForHopId(relay.hopId, companionNode, NODE_ROLE_HEARD, listNodesLinkedDirectlyTo(companionNode, [LINK_KIND_COMPANION_DIRECT]));
+      if (!relayNode || relayNode === companionNode) continue;
       relayNode.isHeardDirectlyByCompanion = true;
       const existingDirectLink = links.find((link) => link.kind === LINK_KIND_COMPANION_DIRECT && link.fromNodeId === relayNode.id);
       const directLink = existingDirectLink ?? createLink(LINK_KIND_COMPANION_DIRECT, relayNode, companionNode, { snr: relay.latestSnr, lastHeardMs: relay.lastSeenMs });
-      if (existingDirectLink && Number.isFinite(relay.latestSnr)) {
+      const isNewestRelayRecord = !(relay.lastSeenMs < directLink.newestRelayRecordMs);
+      if (existingDirectLink && Number.isFinite(relay.latestSnr) && isNewestRelayRecord) {
         existingDirectLink.snr = relay.latestSnr;
         existingDirectLink.signalQuality = findSignalQualityForSnr(relay.latestSnr);
       }
-      directLink.packetCount = relay.packetCount;
+      if (isNewestRelayRecord) directLink.newestRelayRecordMs = relay.lastSeenMs;
+      directLink.packetCount = (directLink.packetCount ?? 0) + relay.packetCount;
       if (!existingDirectLink) links.push(directLink);
     }
+  }
+
+  // A node that answered the range search is in direct range of the radio, in both directions.
+  for (const nodeInRange of nodesInDirectRangeOfRadio) {
+    const isOwnRepeater = Boolean(ownRepeaterNode) && nodeInRange.publicKey === ownRepeaterNode.publicKey;
+    const node = isOwnRepeater ? ownRepeaterNode : findOrCreateNodeForPublicKeyPrefix(nodeInRange.publicKey, NODE_ROLE_HEARD);
+    if (node === companionNode) continue;
+    node.isHeardDirectlyByCompanion = true;
+    node.snrOfRadioAtNodeDb = nodeInRange.snrOfRadioAtNodeDb;
+    node.snrOfNodeAtRadioDb = nodeInRange.snrOfNodeAtRadioDb;
+    node.answeredRangeSearchAtMs = nodeInRange.answeredAtMs;
+    if (!companionNode) continue;
+    let link = links.find((candidate) => (isOwnRepeater ? candidate.kind === LINK_KIND_COMPANION_REPEATER : candidate.kind === LINK_KIND_COMPANION_DIRECT && candidate.fromNodeId === node.id));
+    if (!link) {
+      link = isOwnRepeater ? createLink(LINK_KIND_COMPANION_REPEATER, companionNode, node) : createLink(LINK_KIND_COMPANION_DIRECT, node, companionNode);
+      links.push(link);
+    }
+    link.snrOfRadioAtNodeDb = nodeInRange.snrOfRadioAtNodeDb;
+    // A reading that is newer than the search keeps its SNR on the link.
+    if (Number.isFinite(link.snr) && link.lastHeardMs > nodeInRange.answeredAtMs) continue;
+    link.snr = nodeInRange.snrOfNodeAtRadioDb;
+    link.signalQuality = findSignalQualityForSnr(link.snr);
+    link.snrSourceLabel = `SNR at ${companionNode.name}`;
+    if (!(link.lastHeardMs > nodeInRange.answeredAtMs)) link.lastHeardMs = nodeInRange.answeredAtMs;
   }
 
   // A channel message carries the sender name. It carries the sender key only when the sender is a contact.

@@ -1,9 +1,10 @@
 import { LitElement, css, html, nothing } from 'lit';
-import { mdiClose, mdiRadioTower, mdiRefresh, renderIcon } from './dashboard-icons.js';
+import { mdiAccessPointNetwork, mdiClose, mdiPlay, mdiRadar, mdiRadioTower, mdiRefresh, renderIcon } from './dashboard-icons.js';
 import { dashboardSharedStyles, followSystemDarkMode } from './dashboard-shared-styles.js';
 import { sharedMeshClient } from './MeshClient.js';
 import { sharedNodeDirectory } from './NodeDirectory.js';
 import { estimateLithiumCellChargePercent, formatAirTimeShare, formatBatteryVoltage, formatSensorReading, formatUptime, hasBatteryReading } from './repeater-status-format.js';
+import { describeReachResultInLines, findReachResultForNeighbour, findRunningReachTestForNeighbour } from './repeater-reach-format.js';
 import { findSignalQualityForSnr, formatSnr } from './signal-strength-scale.js';
 import { formatElapsedTimeSince } from './time-format.js';
 
@@ -61,10 +62,10 @@ export class RepeaterMonitorDialog extends LitElement {
     }
   }
 
-  async runMonitorCommand(commandName) {
+  async runMonitorCommand(commandName, parameters = {}) {
     this.errorText = '';
     try {
-      await sharedMeshClient.runCommand(commandName);
+      await sharedMeshClient.runCommand(commandName, parameters);
     } catch (error) {
       this.errorText = error?.message ?? String(error);
     }
@@ -145,19 +146,40 @@ export class RepeaterMonitorDialog extends LitElement {
   renderNeighbours(monitor) {
     if (monitor.neighboursReadAtMs === null) return nothing;
     const shownCountText = monitor.totalNeighbourCount > monitor.neighbours.length ? `the last ${monitor.neighbours.length} of ${monitor.totalNeighbourCount}` : String(monitor.neighbours.length);
+    const reachTest = sharedMeshClient.repeaterReachTest;
+    const isConnected = sharedMeshClient.connection.isConnected;
     return html`
       <section>
-        <h3>Neighbours that the repeater hears (${shownCountText})</h3>
+        <div class="section-heading">
+          <h3>Neighbours that the repeater hears (${shownCountText})</h3>
+          ${monitor.hasAdminRights === false ? nothing : html`<button type="button" class="outline-button" ?disabled=${monitor.isSearchingForNeighbours || !isConnected} title="Ask the repeater to find its neighbours"
+            @click=${() => this.runMonitorCommand('searchForNeighboursOfOwnRepeater')}>${renderIcon(mdiRadar, 16)}${monitor.isSearchingForNeighbours ? 'Searching…' : 'Find neighbours'}</button>`}
+        </div>
+        ${monitor.neighbourSearchProblem ? html`<p class="error">${monitor.neighbourSearchProblem}</p>` : nothing}
         ${monitor.neighbours.length === 0 ? html`<p class="note">The repeater heard no neighbour yet.</p>` : html`
           <div class="neighbours">
-            ${monitor.neighbours.map((neighbour) => html`
-              <div class="neighbour">
-                <span class="neighbour__name">${this.findNameForPublicKeyPrefix(neighbour.publicKeyPrefix)}</span>
-                <span class="neighbour__snr" style="color:${findSignalQualityForSnr(neighbour.snr).color}">${formatSnr(neighbour.snr)}</span>
-                <span class="neighbour__heard">${formatElapsedTimeSince(neighbour.lastHeardMs)}</span>
-              </div>`)}
-          </div>`}
+            ${monitor.neighbours.map((neighbour) => this.renderNeighbourRow(neighbour, monitor, reachTest, isConnected))}
+          </div>
+          <p class="note">A reach test sends ${reachTest?.traceCountPerTest ?? 3} packets through the repeater.</p>`}
       </section>
+    `;
+  }
+
+  renderNeighbourRow(neighbour, monitor, reachTest, isConnected) {
+    const name = this.findNameForPublicKeyPrefix(neighbour.publicKeyPrefix);
+    const runningTest = findRunningReachTestForNeighbour(reachTest, monitor.repeaterPublicKey, neighbour.publicKeyPrefix);
+    const reachLines = describeReachResultInLines({
+      reachResult: findReachResultForNeighbour(reachTest, monitor.repeaterPublicKey, neighbour.publicKeyPrefix), runningTest,
+      traceCountPerTest: reachTest?.traceCountPerTest, spreadingFactor: sharedMeshClient.companion?.spreadingFactor, textWithoutResult: '',
+    });
+    return html`
+      <div class="neighbour">
+        <span class="neighbour__name">${name}${reachLines.map((line) => html`<small>${line}</small>`)}</span>
+        <span class="neighbour__snr" style="color:${findSignalQualityForSnr(neighbour.snr).color}" title="SNR of the neighbour at the repeater">${formatSnr(neighbour.snr)}</span>
+        <span class="neighbour__heard">${formatElapsedTimeSince(neighbour.lastHeardMs)}</span>
+        <button type="button" class="icon-button neighbour__test${runningTest ? ' neighbour__test--running' : ''}" title="Test how well ${name} hears the repeater" ?disabled=${Boolean(reachTest?.runningTest) || !isConnected}
+          @click=${() => this.runMonitorCommand('testReachOfOwnRepeaterToNeighbour', { neighbourPublicKeyPrefix: neighbour.publicKeyPrefix })}>${renderIcon(runningTest ? mdiAccessPointNetwork : mdiPlay, 16)}</button>
+      </div>
     `;
   }
 
@@ -256,9 +278,15 @@ export class RepeaterMonitorDialog extends LitElement {
       .fact__label { color: var(--mesh-text-muted); }
       .fact__value { font-weight: 600; font-variant-numeric: tabular-nums; text-align: right; }
       .neighbours { border: 1px solid var(--mesh-border); border-radius: var(--mesh-radius-medium); overflow: hidden; }
-      .neighbour { display: grid; grid-template-columns: minmax(0, 1fr) auto 76px; gap: 12px; padding: 7px 12px; font-size: 13px; align-items: center; }
+      .section-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+      .neighbour { display: grid; grid-template-columns: minmax(0, 1fr) auto 66px 30px; gap: 10px; padding: 6px 8px 6px 12px; font-size: 13px; align-items: center; }
       .neighbour + .neighbour { border-top: 1px solid var(--mesh-border); }
-      .neighbour__name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .neighbour__name { display: grid; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .neighbour__name small { font-size: 11px; color: var(--mesh-text-muted); overflow: hidden; text-overflow: ellipsis; }
+      .neighbour__test { width: 30px; height: 30px; }
+      .neighbour__test:disabled { opacity: 0.4; cursor: default; }
+      .neighbour__test--running { opacity: 1 !important; color: #f472b6; animation: neighbour-test-pulse 1s ease-in-out infinite alternate; }
+      @keyframes neighbour-test-pulse { to { transform: scale(1.15); } }
       .neighbour__snr { font-weight: 650; font-variant-numeric: tabular-nums; }
       .neighbour__heard { color: var(--mesh-text-muted); font-size: 12px; text-align: right; }
       .actions { display: flex; justify-content: flex-end; gap: 10px; }

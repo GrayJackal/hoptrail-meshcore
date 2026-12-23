@@ -1,6 +1,7 @@
 import { EventEmitter } from 'node:events';
 import { Constants, NodeJSSerialConnection, TCPConnection } from '@liamcottle/meshcore.js';
 import { buildNeighbourListRequest, parseNeighbourList, parseRepeaterStatus, parseSensorReadings } from './repeater-answer-parsing.js';
+import { buildNodeDiscoveryRequestFrame, buildTracePathCommandFrame, readNodeDiscoveryAnswer, readTraceReturnFrameBody } from './trace-and-discovery-frames.js';
 
 export const CONNECTION_KIND_SERIAL = 'serial';
 export const CONNECTION_KIND_TCP = 'tcp';
@@ -26,6 +27,7 @@ const REMOTE_KEY_PREFIX_HEX_LENGTH = 12;
 const LOGIN_PERMISSION_ADMIN = 1;
 const NEIGHBOUR_KEY_PREFIX_BYTE_COUNT = 4;
 const MAXIMUM_NEIGHBOURS_IN_ONE_ANSWER = 14;
+const FIRST_SEND_ATTEMPT = 0;
 
 const toHex = (bytes) => Buffer.from(bytes).toString('hex');
 const readTextUntilNul = (text) => String(text ?? '').split('\u0000')[0].trim();
@@ -89,6 +91,9 @@ export class CompanionRadioLink extends EventEmitter {
     connection.on(Constants.PushCodes.MsgWaiting, () => this.syncWaitingMessages());
     connection.on(Constants.PushCodes.LogRxData, (received) => this.emit('received-packet', { rawPacketBytes: received.raw, snr: received.lastSnr, rssi: received.lastRssi }));
     connection.on(Constants.PushCodes.SendConfirmed, (confirmation) => this.emit('send-confirmed', { acknowledgementCode: confirmation.ackCode, roundTripMs: confirmation.roundTrip }));
+    connection.on(Constants.PushCodes.ControlData, (controlData) => this.emitNodeDiscoveryAnswer(controlData));
+    // The library reads a returned trace with hop IDs of 1 byte only. This reader follows the size that the frame gives.
+    connection.onTraceDataPush = (frameBodyReader) => this.passReturnedTraceToListeners(connection, frameBodyReader.readRemainingBytes());
     for (const contactPushCode of [Constants.PushCodes.Advert, Constants.PushCodes.NewAdvert, Constants.PushCodes.PathUpdated]) connection.on(contactPushCode, () => this.scheduleContactRefresh());
     Promise.resolve(connection.connect()).catch((error) => this.closeFailedConnectionAndScheduleReconnect(connection, error));
     // A serial port that does not open gives no event, so a silent connection counts as a failure.
@@ -226,7 +231,24 @@ export class CompanionRadioLink extends EventEmitter {
     });
   }
 
+  emitNodeDiscoveryAnswer(controlData) {
+    const discoveryAnswer = readNodeDiscoveryAnswer(controlData.payload);
+    if (discoveryAnswer) this.emit('node-discovery-answer', { ...discoveryAnswer, snrOfNodeAtRadioDb: controlData.lastSnr, rssiOfNodeAtRadioDbm: controlData.lastRssi });
+  }
+
+  passReturnedTraceToListeners(connection, frameBodyBytes) {
+    let returnedTrace;
+    try {
+      returnedTrace = readTraceReturnFrameBody(frameBodyBytes);
+    } catch {
+      return;
+    }
+    connection.emit(Constants.PushCodes.TraceData, returnedTrace);
+  }
+
   emitDirectMessage(radioMessage) {
+    // The answer of a repeater to a command is not a chat message. The request that sent the command takes it from the connection.
+    if (radioMessage.txtType === Constants.TxtTypes.CliData) return;
     this.emit('direct-message', {
       senderPublicKeyPrefix: toHex(radioMessage.pubKeyPrefix),
       hopCount: radioMessage.pathLen === DIRECT_ROUTE_PATH_LENGTH ? 0 : radioMessage.pathLen & 63,
@@ -355,7 +377,7 @@ export class CompanionRadioLink extends EventEmitter {
 
   // The radio keeps one request to a remote node at a time, and a new request cancels the request before it.
   // So each request waits for the answer to the request before it. Other radio requests continue during the wait.
-  requestAnswerFromRemoteNode({ description, sendRequestCommand, answerPushCode, isAnswerToRequest }) {
+  requestAnswerFromRemoteNode({ description, sendRequestCommand, answerEventCode, isAnswerToRequest }) {
     const sendRequestAndWaitForAnswer = async () => {
       const connection = this.connection;
       if (!connection || !this.isConnected) throw new Error('The companion radio is not connected');
@@ -364,7 +386,7 @@ export class CompanionRadioLink extends EventEmitter {
       let receiveAnswer = (answer) => answersBeforeSentAnswer.push(answer);
       const passAnswerToReceiver = (answer) => receiveAnswer(answer);
       let noAnswerTimer = null;
-      connection.on(answerPushCode, passAnswerToReceiver);
+      connection.on(answerEventCode, passAnswerToReceiver);
       try {
         const sentAnswer = await this.runRadioRequest(description, (connectionAtSendTime) => {
           if (connectionAtSendTime !== connection) throw new Error('The connection to the radio changed');
@@ -377,7 +399,7 @@ export class CompanionRadioLink extends EventEmitter {
         });
       } finally {
         clearTimeout(noAnswerTimer);
-        connection.off(answerPushCode, passAnswerToReceiver);
+        connection.off(answerEventCode, passAnswerToReceiver);
       }
     };
     const answer = this.pendingRemoteNodeRequest.then(sendRequestAndWaitForAnswer, sendRequestAndWaitForAnswer);
@@ -391,7 +413,7 @@ export class CompanionRadioLink extends EventEmitter {
     const loginAnswer = await this.requestAnswerFromRemoteNode({
       description: 'log in to the repeater',
       sendRequestCommand: (connection) => connection.sendCommandSendLogin(publicKey, password),
-      answerPushCode: Constants.PushCodes.LoginSuccess,
+      answerEventCode: Constants.PushCodes.LoginSuccess,
       isAnswerToRequest: (answer) => toHex(answer.pubKeyPrefix) === publicKeyHex.slice(0, REMOTE_KEY_PREFIX_HEX_LENGTH),
     });
     // The first byte of the answer holds the permission level. The library names it "reserved".
@@ -403,7 +425,7 @@ export class CompanionRadioLink extends EventEmitter {
     const statusAnswer = await this.requestAnswerFromRemoteNode({
       description: 'status of the repeater',
       sendRequestCommand: (connection) => connection.sendCommandSendStatusReq(publicKey),
-      answerPushCode: Constants.PushCodes.StatusResponse,
+      answerEventCode: Constants.PushCodes.StatusResponse,
       isAnswerToRequest: (answer) => toHex(answer.pubKeyPrefix) === publicKeyHex.slice(0, REMOTE_KEY_PREFIX_HEX_LENGTH),
     });
     return parseRepeaterStatus(statusAnswer.statusData);
@@ -414,7 +436,7 @@ export class CompanionRadioLink extends EventEmitter {
     const telemetryAnswer = await this.requestAnswerFromRemoteNode({
       description: 'sensor readings of the repeater',
       sendRequestCommand: (connection) => connection.sendCommandSendTelemetryReq(publicKey),
-      answerPushCode: Constants.PushCodes.TelemetryResponse,
+      answerEventCode: Constants.PushCodes.TelemetryResponse,
       isAnswerToRequest: (answer) => toHex(answer.pubKeyPrefix) === publicKeyHex.slice(0, REMOTE_KEY_PREFIX_HEX_LENGTH),
     });
     return parseSensorReadings(telemetryAnswer.lppSensorData);
@@ -427,9 +449,41 @@ export class CompanionRadioLink extends EventEmitter {
     const neighbourAnswer = await this.requestAnswerFromRemoteNode({
       description: 'neighbours of the repeater',
       sendRequestCommand: (connection) => connection.sendCommandSendBinaryReq(publicKey, request),
-      answerPushCode: Constants.PushCodes.BinaryResponse,
+      answerEventCode: Constants.PushCodes.BinaryResponse,
       isAnswerToRequest: (answer, sentAnswer) => answer.tag === sentAnswer.expectedAckCrc,
     });
     return parseNeighbourList({ answerBytes: neighbourAnswer.responseData, keyPrefixByteCount: NEIGHBOUR_KEY_PREFIX_BYTE_COUNT, answerReceivedAtMs: Date.now() });
+  }
+
+  // A repeater runs a command only for a radio that logged in as admin. It gives no answer to a different radio.
+  // The answer arrives as a message of the repeater, in the sync of the waiting messages.
+  async runCommandLineOnRemoteNode(publicKeyHex, commandLineText) {
+    const publicKey = Buffer.from(publicKeyHex, 'hex');
+    const answerMessage = await this.requestAnswerFromRemoteNode({
+      description: 'command for the repeater',
+      sendRequestCommand: (connection) => connection.sendCommandSendTxtMsg(Constants.TxtTypes.CliData, FIRST_SEND_ATTEMPT, Math.floor(Date.now() / 1000), publicKey, commandLineText),
+      answerEventCode: Constants.ResponseCodes.ContactMsgRecv,
+      isAnswerToRequest: (message) => message.txtType === Constants.TxtTypes.CliData && toHex(message.pubKeyPrefix) === publicKeyHex.slice(0, REMOTE_KEY_PREFIX_HEX_LENGTH),
+    });
+    return { answerText: readTextUntilNul(answerMessage.text) };
+  }
+
+  // ---- Link measurements ----
+
+  // The packet goes from relay to relay along the hop IDs. The last relay must be in direct range of the radio,
+  // because the radio must hear the packet to get it back. A lost packet ends with RemoteNodeDidNotAnswerError.
+  sendTracePacketAndWaitForReturn({ tag, hopIdsHex, hopIdByteCount }) {
+    const commandFrame = buildTracePathCommandFrame({ tag, hopIdsHex, hopIdByteCount });
+    return this.requestAnswerFromRemoteNode({
+      description: 'trace packet',
+      sendRequestCommand: (connection) => connection.sendToRadioFrame(commandFrame),
+      answerEventCode: Constants.PushCodes.TraceData,
+      isAnswerToRequest: (returnedTrace) => returnedTrace.tag === tag,
+    });
+  }
+
+  // Each answer arrives as a "node-discovery-answer" event with the same tag.
+  sendNodeDiscoveryRequestToDirectRange({ tag }) {
+    return this.runCommandThatAnswersOkOrError('search for nodes in range', (connection) => connection.sendToRadioFrame(buildNodeDiscoveryRequestFrame({ tag })));
   }
 }

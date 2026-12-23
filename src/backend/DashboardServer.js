@@ -19,7 +19,7 @@ const CONTENT_TYPES = {
 const COMMAND_METHOD_NAMES = new Set([
   'sendChannelMessage', 'sendDirectMessage', 'addContactFromLinkOrPublicKey', 'addHashtagChannel', 'addPrivateChannel', 'removeChannel', 'listSerialPorts', 'saveSettingChanges',
   'inspectRadioForSetup', 'listUf2BootloaderDrives', 'listRadioPresets', 'installFirmware', 'applyRadioSetup', 'sendAdvertToMesh',
-  'logInToOwnRepeater', 'logOutOfOwnRepeater', 'readOwnRepeaterStatusNow',
+  'logInToOwnRepeater', 'logOutOfOwnRepeater', 'readOwnRepeaterStatusNow', 'searchForNeighboursOfOwnRepeater', 'testReachOfOwnRepeaterToNeighbour', 'searchForNodesInDirectRangeOfRadio',
 ]);
 
 // The server gives the user interface to a browser window and carries the session data over one WebSocket.

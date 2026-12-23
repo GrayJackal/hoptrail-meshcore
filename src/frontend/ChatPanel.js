@@ -2,7 +2,7 @@ import { LitElement, css, html, nothing } from 'lit';
 import { repeat } from 'lit/directives/repeat.js';
 import {
   mdiAccount, mdiAccountPlusOutline, mdiAlertCircleOutline, mdiArrowDown, mdiCardAccountDetailsOutline, mdiCheck, mdiCheckAll, mdiClockOutline, mdiClose, mdiContentCopy,
-  mdiDiceMultipleOutline, mdiForumOutline, mdiLockOutline, mdiMagnify, mdiPlus, mdiPound, mdiRadioTower, mdiReply, mdiRoutes, mdiSend, renderIcon,
+  mdiDiceMultipleOutline, mdiForumOutline, mdiLockOutline, mdiMagnify, mdiPlus, mdiPound, mdiRadioTower, mdiReply, mdiRoutes, mdiSend, mdiTransitConnectionVariant, renderIcon,
 } from './dashboard-icons.js';
 import { dashboardSharedStyles, followSystemDarkMode } from './dashboard-shared-styles.js';
 import {
@@ -15,6 +15,9 @@ import { HIDE_MESSAGE_ROUTE_EVENT, OPEN_DIRECT_CONVERSATION_EVENT, OPEN_OWN_CONT
 import { describeHopMatch, listRelayCandidates, resolveHopIdsToRelayNodes } from './message-route-resolver.js';
 import { DEFAULT_NODE_DIRECTORY_URL, sharedNodeDirectory } from './NodeDirectory.js';
 import { buildInitials, calculateNameHue } from './name-avatar.js';
+import {
+  ONWARD_RELAY_CHECK_FAILED, ONWARD_RELAY_CHECK_RUNNING, ONWARD_RELAY_COUNTER_IS_FULL, ONWARD_RELAY_HEARD, ONWARD_RELAY_NOT_HEARD, ONWARD_RELAY_REPEATER_DID_NOT_SEND, ONWARD_RELAY_UNCLEAR,
+} from './sent-message-summary.js';
 import { formatSnr } from './signal-strength-scale.js';
 import { formatClockTime, formatDayHeading, formatElapsedTimeSince } from './time-format.js';
 
@@ -29,6 +32,7 @@ const PUBLIC_KEY_PATTERN = /^[0-9a-f]{64}$/i;
 const CONTACT_NAME_MAXIMUM_LENGTH = 31;
 const CONVERSATION_KEY_PREFIX_LENGTH = 12;
 const SHOWN_CONTACT_KEY_LENGTH = 8;
+const LONGEST_TIME_OF_ONWARD_RELAY_CHECK_MS = 2 * 60 * 1000;
 
 const DIALOG_ADD_MENU = 'add-menu';
 const DIALOG_HASHTAG_CHANNEL = 'hashtag-channel';
@@ -499,6 +503,7 @@ export class ChatPanel extends LitElement {
               : hopLabel ? html`<span class="bubble__chip">${hopLabel}</span>` : nothing}
             ${details.map((detail) => html`<span class="bubble__chip">${detail}</span>`)}
             ${message.isOutgoing ? this.renderDeliveryState(message, conversation) : nothing}
+            ${message.isOutgoing ? this.renderOnwardRelayResult(message) : nothing}
           </div>
           ${message.deliveryState === DELIVERY_STATE_FAILED ? html`
             <div class="bubble__failure">
@@ -562,6 +567,31 @@ export class ChatPanel extends LitElement {
         return html`<span class="delivery delivery--failed" title="Not sent">${renderIcon(mdiAlertCircleOutline, 14)}</span>`;
       case DELIVERY_STATE_SENT:
         return html`<span class="delivery" title=${conversation.kind === CONVERSATION_KIND_CHANNEL && message.isCollectingRepeats === false && message.repeaterCount === 0 ? 'Sent. No repeater was heard to relay it.' : 'Sent'}>${renderIcon(mdiCheck, 15)}</span>`;
+      default:
+        return nothing;
+    }
+  }
+
+  renderOnwardRelayResult(message) {
+    const onwardRelay = message.onwardRelay;
+    if (!onwardRelay || message.deliveryState === DELIVERY_STATE_FAILED) return nothing;
+    const renderResult = (modifier, valueText, explanation) => html`<span class="onward onward--${modifier}" title=${explanation}>${renderIcon(mdiTransitConnectionVariant, 12)}${valueText}</span>`;
+    switch (onwardRelay.outcome) {
+      case ONWARD_RELAY_CHECK_RUNNING:
+        // A check that the app did not finish, for example at a restart, shows no result.
+        return Date.now() - message.timestampMs < LONGEST_TIME_OF_ONWARD_RELAY_CHECK_MS ? renderResult('running', '…', 'Your repeater listens for a repeat by a neighbour.') : nothing;
+      case ONWARD_RELAY_HEARD:
+        return renderResult('heard', onwardRelay.repeatCount, `Your repeater heard ${onwardRelay.repeatCount} ${onwardRelay.repeatCount === 1 ? 'repeat' : 'repeats'} by its neighbours.`);
+      case ONWARD_RELAY_NOT_HEARD:
+        return renderResult('not-heard', '0', 'Your repeater sent the message. It heard no repeat by a neighbour.');
+      case ONWARD_RELAY_REPEATER_DID_NOT_SEND:
+        return renderResult('not-sent', '×', 'Your repeater did not send the message on.');
+      case ONWARD_RELAY_UNCLEAR:
+        return renderResult('unclear', '?', 'Other packets arrived at the same time, so the result is not clear.');
+      case ONWARD_RELAY_COUNTER_IS_FULL:
+        return renderResult('unclear', '–', 'The duplicate counter of your repeater is full. A restart of the repeater sets it to zero.');
+      case ONWARD_RELAY_CHECK_FAILED:
+        return renderResult('unclear', '–', 'Your repeater did not answer the check.');
       default:
         return nothing;
     }
@@ -1030,6 +1060,24 @@ export class ChatPanel extends LitElement {
         font-weight: 700;
       }
       .delivery--failed { color: #7f1d1d; }
+      .onward {
+        display: inline-flex;
+        align-items: center;
+        gap: 2px;
+        padding: 1px 6px;
+        border-radius: 999px;
+        font-weight: 700;
+        color: #ffffff;
+        background: #64748b;
+      }
+      .onward--heard { background: #15803d; }
+      .onward--not-heard { background: #b45309; }
+      .onward--not-sent { background: #b91c1c; }
+      .onward--running { animation: onward-listening 1.2s ease-in-out infinite; }
+      @keyframes onward-listening {
+        0%, 100% { opacity: 0.55; }
+        50% { opacity: 1; }
+      }
       .delivery--sending { gap: 3px; }
       .delivery--sending i {
         width: 4px;
